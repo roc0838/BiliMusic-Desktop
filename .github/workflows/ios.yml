@@ -23,7 +23,7 @@ env:
   BILIMUSIC_PLUGIN_RECOVERY_PUBLIC_KEY: ${{ vars.BILIMUSIC_PLUGIN_RECOVERY_PUBLIC_KEY }}
 jobs:
   ios:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 45
     env:
       BILIMUSIC_BUILD_NUMBER: ${{ inputs.build_number || 1 }}
