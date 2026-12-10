@@ -10,6 +10,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{Client, Method, Url, redirect::Policy};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     io::SeekFrom,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
@@ -405,6 +406,7 @@ pub async fn extension_service(
     window: WebviewWindow,
     route: String,
     page: Option<u32>,
+    params: Option<BTreeMap<String, String>>,
     session: Option<String>,
     source_id: Option<String>,
     credential: Option<String>,
@@ -425,7 +427,9 @@ pub async fn extension_service(
         super::account::check_account_session(&connection, expected)
             .map_err(|_| problem("stale_context", "账号会话已变化"))
     };
-    let query = route.query(page);
+    let query = route
+        .query(page, &params.unwrap_or_default())
+        .ok_or_else(denied)?;
     let raw = match (route.provider.as_str(), route.kind) {
         ("bilibili", kind @ (ApplicationRouteKind::Public | ApplicationRouteKind::Account)) => {
             let authenticated = kind == ApplicationRouteKind::Account;

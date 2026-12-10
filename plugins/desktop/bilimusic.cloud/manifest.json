@@ -1,0 +1,165 @@
+{
+  "format": "bmplugin/1",
+  "id": "bilimusic.cloud",
+  "version": "1.1.0",
+  "hostApiVersion": 1,
+  "minAppVersion": "0.5.0",
+  "platforms": [
+    "macos",
+    "windows",
+    "linux",
+    "ios",
+    "android",
+    "car",
+    "harmony"
+  ],
+  "entry": "code/main.js",
+  "permissions": [
+    {
+      "name": "views.open",
+      "required": true
+    },
+    {
+      "name": "views.contribute",
+      "required": true
+    },
+    {
+      "name": "accounts.connect",
+      "required": true,
+      "scope": {
+        "providers": [
+          "netease"
+        ]
+      }
+    },
+    {
+      "name": "accounts.request",
+      "required": true,
+      "scope": {
+        "routes": [
+          "netease.cloud-songs",
+          "netease.account-profile",
+          "netease.user-playlists",
+          "netease.playlist-detail",
+          "netease.song-detail"
+        ]
+      }
+    },
+    {
+      "name": "http.request",
+      "required": false,
+      "scope": {
+        "allow": [
+          {
+            "origin": "https://p1.music.126.net",
+            "pathPrefix": "/",
+            "methods": [
+              "GET"
+            ]
+          },
+          {
+            "origin": "https://p2.music.126.net",
+            "pathPrefix": "/",
+            "methods": [
+              "GET"
+            ]
+          },
+          {
+            "origin": "https://p3.music.126.net",
+            "pathPrefix": "/",
+            "methods": [
+              "GET"
+            ]
+          },
+          {
+            "origin": "https://p4.music.126.net",
+            "pathPrefix": "/",
+            "methods": [
+              "GET"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "catalog.search",
+      "required": false,
+      "scope": {
+        "providers": [
+          "bilibili"
+        ],
+        "kinds": [
+          "video"
+        ]
+      }
+    },
+    {
+      "name": "player.control",
+      "required": false,
+      "scope": {
+        "actions": [
+          "play"
+        ]
+      }
+    },
+    {
+      "name": "player.read",
+      "required": false
+    },
+    {
+      "name": "player.queue.write",
+      "required": false,
+      "scope": {
+        "actions": [
+          "add"
+        ]
+      }
+    },
+    {
+      "name": "library.write",
+      "required": false,
+      "scope": {
+        "actions": [
+          "playlist.add",
+          "playlist.create"
+        ]
+      }
+    },
+    {
+      "name": "metadata.write",
+      "required": false
+    },
+    {
+      "name": "lyrics.write",
+      "required": false
+    }
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "open",
+        "title": "云盘与收藏",
+        "placements": [
+          "plugin.tools"
+        ]
+      }
+    ],
+    "views": [
+      {
+        "id": "cloud",
+        "title": "云盘与收藏",
+        "entry": "views/index.html",
+        "presentation": "page"
+      }
+    ],
+    "slots": [
+      {
+        "id": "cloud",
+        "title": "云盘与收藏",
+        "placement": "explore.cards",
+        "template": "card",
+        "command": "open"
+      }
+    ]
+  }
+}

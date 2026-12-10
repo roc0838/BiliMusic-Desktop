@@ -14,6 +14,8 @@ export type MusicRecordFields = {
 type BuiltinRoute = {
   label: string
   provider: string
+  /** 允许插件在 accounts.request 中给出的参数名。 */
+  paramParameters?: string[]
   musicRecords?: MusicRecordFields
 } & (
   | {kind: 'public' | 'account'}

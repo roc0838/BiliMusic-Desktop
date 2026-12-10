@@ -57,6 +57,66 @@
       "durationMs": ["dt", "duration"]
     }
   },
+  "netease.cloud-songs": {
+    "label": "网易云音乐云盘",
+    "provider": "netease",
+    "kind": "account",
+    "path": "/api/v1/cloud/get",
+    "parameters": {"limit": "1000", "offset": "0"},
+    "fields": [
+      "code",
+      "data.songId", "data.songName", "data.artist", "data.fileSize",
+      "data.simpleSong.id", "data.simpleSong.name", "data.simpleSong.dt",
+      "data.simpleSong.ar.name", "data.simpleSong.al.name", "data.simpleSong.al.picUrl",
+      "size", "maxSize", "hasMore"
+    ]
+  },
+  "netease.account-profile": {
+    "label": "网易云音乐登录账号",
+    "provider": "netease",
+    "kind": "account",
+    "path": "/api/nuser/account/get",
+    "fields": ["code", "profile.userId", "profile.nickname"]
+  },
+  "netease.user-playlists": {
+    "label": "网易云音乐我的歌单",
+    "provider": "netease",
+    "kind": "account",
+    "path": "/api/user/playlist",
+    "parameters": {"limit": "1000", "offset": "0", "includeVideo": "false"},
+    "paramParameters": ["uid"],
+    "fields": [
+      "code",
+      "playlist.id", "playlist.name", "playlist.trackCount", "playlist.coverImgUrl",
+      "playlist.subscribed", "playlist.specialType", "playlist.updateTime",
+      "playlist.creator.userId"
+    ]
+  },
+  "netease.playlist-detail": {
+    "label": "网易云音乐歌单曲目",
+    "provider": "netease",
+    "kind": "account",
+    "path": "/api/v6/playlist/detail",
+    "parameters": {"n": "1000", "s": "8"},
+    "paramParameters": ["id"],
+    "fields": [
+      "code",
+      "playlist.id", "playlist.name", "playlist.coverImgUrl", "playlist.trackCount",
+      "playlist.specialType", "playlist.trackIds.id"
+    ]
+  },
+  "netease.song-detail": {
+    "label": "网易云音乐歌曲详情",
+    "provider": "netease",
+    "kind": "account",
+    "path": "/api/v3/song/detail",
+    "paramParameters": ["c"],
+    "fields": [
+      "code",
+      "songs.id", "songs.name", "songs.dt",
+      "songs.ar.name", "songs.al.name", "songs.al.picUrl"
+    ]
+  },
   "netease.legacy-daily": {
     "label": "网易云音乐旧推荐记录",
     "provider": "netease",

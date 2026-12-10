@@ -80,6 +80,9 @@ pub struct ApplicationServiceRoute {
     pub parameters: BTreeMap<String, String>,
     #[serde(default)]
     pub page_parameters: Vec<String>,
+    /// 允许插件在调用时给出的参数名。未列出的参数一律拒绝。
+    #[serde(default)]
+    pub param_parameters: Vec<String>,
     #[serde(default)]
     fields: Vec<String>,
 }
@@ -101,14 +104,38 @@ impl ApplicationServiceRoute {
         filter_response(input, &self.fields)
     }
 
-    pub fn query(&self, page: Option<u32>) -> BTreeMap<String, String> {
+    pub fn query(
+        &self,
+        page: Option<u32>,
+        parameters: &BTreeMap<String, String>,
+    ) -> Option<BTreeMap<String, String>> {
         let page = page.unwrap_or(1).clamp(1, 1000).to_string();
         let mut query = self.parameters.clone();
         for name in &self.page_parameters {
             query.insert(name.clone(), page.clone());
         }
-        query
+        if parameters
+            .keys()
+            .any(|name| !self.param_parameters.contains(name))
+        {
+            return None;
+        }
+        for name in &self.param_parameters {
+            let value = parameters.get(name)?;
+            if !valid_parameter(value) {
+                return None;
+            }
+            query.insert(name.clone(), value.clone());
+        }
+        Some(query)
     }
+}
+
+/// 路由参数只接受可打印 ASCII：它们进入表单正文，不接受控制字符或超长内容。
+fn valid_parameter(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 8192
+        && value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
 }
 
 impl ServiceDescriptor {
@@ -433,5 +460,33 @@ mod tests {
             descriptor.routes[0].origin = origin.into();
             assert!(!descriptor.valid(), "accepted {origin}");
         }
+    }
+
+    #[test]
+    fn declared_route_parameters_are_whitelisted_and_validated() {
+        let route = application_service_route("netease.user-playlists").unwrap();
+        let supplied = BTreeMap::from([("uid".to_string(), "42".to_string())]);
+        let query = route.query(None, &supplied).unwrap();
+        assert_eq!(query.get("uid").map(String::as_str), Some("42"));
+        assert_eq!(query.get("limit").map(String::as_str), Some("1000"));
+
+        // 未在 paramParameters 中声明的键、缺失的必需键、含控制字符的值都必须被拒绝。
+        for rejected in [
+            BTreeMap::from([("limit".to_string(), "1".to_string())]),
+            BTreeMap::new(),
+            BTreeMap::from([("uid".to_string(), "4 2\u{7}".to_string())]),
+            BTreeMap::from([("uid".to_string(), String::new())]),
+        ] {
+            assert!(route.query(None, &rejected).is_none());
+        }
+
+        // 没有声明动态参数的路由照旧可以只带静态参数调用。
+        let static_route = application_service_route("netease.daily-songs").unwrap();
+        assert!(static_route.query(None, &BTreeMap::new()).is_some());
+        assert!(
+            static_route
+                .query(None, &BTreeMap::from([("uid".to_string(), "42".to_string())]))
+                .is_none()
+        );
     }
 }

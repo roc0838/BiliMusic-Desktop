@@ -24,6 +24,24 @@ const chunkLimit = FILE_CHUNK_BYTES
 const fileLimit = 16 * 1024 * 1024
 const connectionsRevoked = new WeakMap<PluginSession, Set<string>>()
 
+/**
+ * 路由参数取自插件，只能落在已声明的位置上：键必须在 route.paramParameters 内，
+ * 值只接受可打印 ASCII 与 8192 字节上限，随后由宿主放进表单正文。
+ */
+function routeParameters(value: unknown, declared: string[]): Record<string, string> | undefined {
+  if (value === undefined || value === null) return undefined
+  const source = record(value)
+  const output: Record<string, string> = {}
+  for (const [key, item] of Object.entries(source)) {
+    if (!declared.includes(key)) failure('permission_denied', '服务操作未获该参数授权')
+    if (typeof item !== 'string' && typeof item !== 'number') failure('invalid_argument', '服务参数无效')
+    const text = String(item)
+    if (!text || text.length > 8192 || /[^\x20-\x7e]/.test(text)) failure('invalid_argument', '服务参数无效')
+    output[key] = text
+  }
+  return output
+}
+
 function fromBytes(raw: unknown) {
   const encoded = record(raw).$bytes
   if (typeof encoded !== 'string' || encoded.length > fileLimit * 2) failure('invalid_argument', '无效的二进制数据')
@@ -526,6 +544,7 @@ export const ioHandlers: Record<string, Handler> = {
     }
     if ((connection && connection.provider !== operation.provider) || (operation.kind !== 'public' && !connection)) failure('auth_required', '请先连接对应服务账号')
 
+    const params = routeParameters(input.params, operation.paramParameters ?? [])
     const query = input.query ? record(input.query) : {}
     const check = () => {
       session.check()
@@ -544,7 +563,7 @@ export const ioHandlers: Record<string, Handler> = {
       return {status: 200, data}
     }
 
-    const result = await invoke<{status: number; data: unknown}>('extension_service', {route, page: query.page, session: connection?.session, sourceId: connection?.uid, credential: connection?.credential})
+    const result = await invoke<{status: number; data: unknown}>('extension_service', {route, page: query.page, params, session: connection?.session, sourceId: connection?.uid, credential: connection?.credential})
     check()
     if (connectionRef && operation.musicRecords) rememberExternalSongs(session, connectionRef, operation.provider, result.data, operation.musicRecords)
     return result

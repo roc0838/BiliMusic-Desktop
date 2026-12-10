@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>云盘与收藏</title><link rel="stylesheet" href="./style.css"><script type="module" src="./main.js"></script></head>
+<body>
+  <main aria-label="云盘与收藏">
+    <h1 class="view-title">云盘与收藏</h1>
+    <div id="source-strip" class="recommendation-sources" hidden>
+      <div id="sources" role="group" aria-label="网易云账号"></div>
+      <button id="add-source" type="button" class="recommendation-source-add">添加账号</button>
+    </div>
+    <nav id="tabs" class="library-tabs" role="tablist" aria-label="内容分类" hidden>
+      <button id="tab-cloud" class="library-tab" role="tab" aria-selected="true" type="button">音乐云盘</button>
+      <button id="tab-library" class="library-tab" role="tab" aria-selected="false" type="button">收藏夹</button>
+    </nav>
+    <div id="notice" class="recommendation-alert" data-tone="quiet">
+      <span id="status" role="status">正在读取云盘…</span>
+      <button id="retry" type="button" hidden>重试</button>
+      <button id="confirm" type="button" hidden>清空本地缓存</button>
+      <button id="keep" type="button" hidden>保留</button>
+    </div>
+    <div id="connect-state" class="recommendation-empty recommendation-connect" hidden>
+      <span class="empty-icon" data-icon="cloud"></span>
+      <strong>连接网易云音乐</strong>
+      <p>登录后即可在这里读取云盘歌曲、我喜欢的音乐和收藏的歌单。</p>
+      <button id="connect" class="connect-action" type="button">连接网易云</button>
+    </div>
+
+    <section id="cloud-panel" aria-label="音乐云盘">
+      <header id="hero" class="recommendation-banner" hidden>
+        <div class="cloud-storage">
+          <div class="cloud-usage"><strong id="used">--</strong><span id="total">/ -- GB</span></div>
+          <div class="cloud-meter" role="progressbar" aria-label="云盘容量使用率" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="meter-fill"></div></div>
+          <span id="capacity-note" class="cloud-capacity-note"></span>
+        </div>
+        <div class="recommendation-banner-copy">
+          <h2>我的云盘</h2>
+          <div class="recommendation-banner-meta"><span class="recommendation-current-source"><span id="current-source"></span></span><span id="match-count"></span></div>
+        </div>
+        <div class="recommendation-banner-actions">
+          <button id="play" class="primary-action" type="button" disabled>播放全部</button>
+          <details id="tools" class="action-menu">
+            <summary class="action-menu-trigger" aria-label="更多云盘操作" title="更多云盘操作"></summary>
+            <div class="action-menu-panel recommendation-menu">
+              <button id="playlist" type="button"><span><strong>添加到歌单</strong><small>保存已匹配的歌曲</small></span></button>
+              <button id="queue" type="button"><span><strong>加入队列</strong><small>把已匹配的歌曲加入播放队列</small></span></button>
+              <button id="refresh" type="button"><span><strong>刷新云盘</strong><small>重新从网易云读取列表</small></span></button>
+              <button id="match" type="button"><span><strong>匹配歌曲</strong><small>为尚未匹配的歌曲查找视频</small></span></button>
+              <button id="manage" type="button"><span><strong>账号设置</strong><small>重命名或管理当前账号</small></span></button>
+            </div>
+          </details>
+        </div>
+      </header>
+      <section id="tracks" class="recommendation-tracks" aria-label="云盘歌曲" hidden>
+        <header><div><span class="eyebrow">MY CLOUD</span><h3 id="track-heading">云盘歌曲</h3></div><span id="song-count" class="recommendation-count"></span></header>
+        <p id="track-notice" class="recommendation-notice" hidden></p>
+        <ol id="songs" class="recommendation-list"></ol>
+        <p id="no-songs" class="recommendation-empty-line" hidden>云盘里还没有歌曲。</p>
+      </section>
+    </section>
+
+    <section id="library-panel" aria-label="收藏夹" hidden>
+      <header id="liked-hero" class="recommendation-banner" hidden>
+        <span id="liked-cover" class="library-hero-art" aria-hidden="true"></span>
+        <div class="recommendation-banner-copy">
+          <h2 id="liked-name">我喜欢的音乐</h2>
+          <div class="recommendation-banner-meta"><span id="liked-count"></span><span id="liked-note"></span></div>
+        </div>
+        <div class="recommendation-banner-actions">
+          <button id="liked-open" class="primary-action" type="button">打开歌单</button>
+        </div>
+      </header>
+      <div id="library-groups"></div>
+      <p id="library-empty" class="recommendation-empty-line" hidden>这个账号还没有收藏的歌单。</p>
+      <p class="library-note">点开歌单即可播放其中的歌曲；播放前会自动匹配 B 站视频，匹配结果会与云盘通用。</p>
+    </section>
+
+    <section id="playlist-panel" aria-label="歌单详情" hidden>
+      <div class="library-crumb"><button id="playlist-back" class="library-back" type="button">返回收藏夹</button></div>
+      <header id="playlist-hero" class="recommendation-banner">
+        <span id="playlist-cover" class="library-hero-art" aria-hidden="true"></span>
+        <div class="recommendation-banner-copy">
+          <h2 id="playlist-name">歌单</h2>
+          <div class="recommendation-banner-meta"><span class="recommendation-current-source"><span id="playlist-owner"></span></span><span id="playlist-count"></span><span id="playlist-match-count"></span></div>
+        </div>
+        <div class="recommendation-banner-actions">
+          <button id="playlist-play" class="primary-action" type="button" disabled>播放全部</button>
+          <details id="playlist-tools" class="action-menu">
+            <summary class="action-menu-trigger" aria-label="更多歌单操作" title="更多歌单操作"></summary>
+            <div class="action-menu-panel recommendation-menu">
+              <button id="playlist-queue" type="button"><span><strong>加入队列</strong><small>把已匹配的歌曲加入播放队列</small></span></button>
+              <button id="playlist-add" type="button"><span><strong>添加到歌单</strong><small>保存已匹配的歌曲</small></span></button>
+              <button id="playlist-refresh" type="button"><span><strong>刷新歌单</strong><small>重新从网易云读取曲目</small></span></button>
+              <button id="playlist-match" type="button"><span><strong>匹配歌曲</strong><small>为尚未匹配的歌曲查找视频</small></span></button>
+            </div>
+          </details>
+        </div>
+      </header>
+      <section id="playlist-tracks" class="recommendation-tracks" aria-label="歌单歌曲">
+        <header><div><span class="eyebrow">PLAYLIST</span><h3 id="playlist-heading">歌单歌曲</h3></div><span id="playlist-song-count" class="recommendation-count"></span></header>
+        <p id="playlist-notice" class="recommendation-notice" hidden></p>
+        <ol id="playlist-songs" class="recommendation-list"></ol>
+        <p id="playlist-empty" class="recommendation-empty-line" hidden>这个歌单里还没有歌曲。</p>
+      </section>
+    </section>
+  </main>
+  <dialog id="source-settings" aria-labelledby="source-settings-title">
+    <form method="dialog" class="dialog-header"><h2 id="source-settings-title">账号设置</h2><button class="close-dialog" data-icon="close" aria-label="关闭" value="cancel" type="submit"></button></form>
+    <form id="rename"><label for="source-label">显示名称</label><div class="form-actions"><input id="source-label" maxlength="40"><button class="connect-action" type="submit">保存</button></div></form>
+    <p class="source-note">移除账号会清除它在本插件中的云盘、收藏夹缓存和匹配记录。</p>
+    <div class="form-actions"><button id="clear-source" type="button">清除本地缓存</button><button id="remove-source" type="button">移除此账号</button></div>
+    <div id="confirm-source" class="source-confirm" hidden><p id="confirm-note"></p><div class="form-actions"><button id="cancel-source" type="button">取消</button><button id="apply-source" type="button">确认</button></div></div>
+    <p id="source-status" role="status"></p>
+  </dialog>
+  <dialog id="choices" aria-labelledby="choices-title">
+    <header class="dialog-header"><h2 id="choices-title">更换 B 站视频</h2><button id="close-choices" class="close-dialog" data-icon="close" aria-label="关闭" type="button"></button></header>
+    <div class="replacement-origin">
+      <span id="replacement-cover" class="replacement-art" aria-hidden="true"></span>
+      <div><strong id="replacement-title"></strong><span id="replacement-artist"></span><span id="replacement-current" hidden></span></div>
+    </div>
+    <form id="search-form">
+      <span data-icon="search" aria-hidden="true"></span>
+      <input id="query" type="text" aria-label="搜索替换视频" placeholder="搜索视频，或粘贴 BV / 链接" autocomplete="off" maxlength="512">
+      <button id="clear-query" data-icon="close" aria-label="清空搜索" type="button" hidden></button>
+      <button id="submit-search" class="replacement-select" type="submit">搜索</button>
+    </form>
+    <p id="search-error" role="alert" hidden></p>
+    <div id="replacement-scroll">
+      <ul id="results" aria-label="视频搜索结果"></ul>
+      <p id="search-status" role="status"></p>
+      <button id="more-results" class="replacement-more" data-icon="down" type="button" hidden>更多结果</button>
+    </div>
+    <footer class="replacement-footer"><span id="replacement-saving" role="status" hidden>正在保存…</span><button id="cancel-choices" type="button">取消</button></footer>
+  </dialog>
+</body>
+</html>
