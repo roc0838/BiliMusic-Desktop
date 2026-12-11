@@ -91,6 +91,7 @@
   margin: 6px 0 12px; flex-wrap: wrap;
 }
 .netease-count { font-size: var(--text-14); color: var(--muted); }
+.netease-updated { font-size: var(--text-12); color: var(--muted); opacity: 0.8; font-weight: 400; }
 .netease-toolbar-actions { display: flex; gap: 8px; }
 .netease-toolbar-actions button,
 .netease-hint-actions button {

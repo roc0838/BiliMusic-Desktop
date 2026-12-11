@@ -29,6 +29,18 @@ import './netease.css'
 
 type Tab = 'cloud' | 'library' | 'daily'
 
+/** 会话内缓存项：原始数据（歌曲 / 歌单）+ 云盘容量 + 写入时间。 */
+type CachedList = {items: NeteaseSong[] | NeteasePlaylist[]; size?: number; maxSize?: number; at: number}
+/** 缓存键：账号 + 分区（歌单用 playlist:<id>）。 */
+const cacheKey = (accountId: string, scope: string) => `${accountId}:${scope}`
+const cachedSongs = (entry: CachedList): NeteaseSong[] => entry.items as NeteaseSong[]
+const cachedPlaylists = (entry: CachedList): NeteasePlaylist[] => entry.items as NeteasePlaylist[]
+
+function formatUpdated(at: number): string {
+  const date = new Date(at)
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+}
+
 function formatSize(bytes: number): string {
   if (!bytes) return '—'
   const mb = bytes / 1024 / 1024
@@ -64,7 +76,10 @@ export function NeteaseView({active, onClose}: Props) {
   const [busySong, setBusySong] = useState<string>('')
   const [batchBusy, setBatchBusy] = useState(false)
   const [notice, setNotice] = useState('')
+  const [updatedAt, setUpdatedAt] = useState(0)
   const controller = useRef<AbortController | null>(null)
+  /** 会话内缓存：按账号+分区存储，切 Tab / 关闭页面再进入时复用，避免重复读取。 */
+  const listCache = useRef(new Map<string, CachedList>())
   const account = useMemo(() => accounts.find(item => item.id === accountId), [accounts, accountId])
 
   const refreshAccounts = useCallback(async () => {
@@ -91,8 +106,19 @@ export function NeteaseView({active, onClose}: Props) {
     return controller.current.signal
   }
 
-  const loadCloud = useCallback(async () => {
+  const loadCloud = useCallback(async (force = false) => {
     if (!account) return
+    const key = cacheKey(account.id, 'cloud')
+    const cached = !force ? listCache.current.get(key) : undefined
+    if (cached) {
+      setError('')
+      setOpenPlaylistId('')
+      setPlaylistName('')
+      setCloudInfo({size: cached.size ?? 0, maxSize: cached.maxSize ?? 0})
+      setSongs(applyBindings(cachedSongs(cached), account.id))
+      setUpdatedAt(cached.at)
+      return
+    }
     const signal = cancelPending()
     setLoading(true)
     setError('')
@@ -102,8 +128,11 @@ export function NeteaseView({active, onClose}: Props) {
     setCloudInfo({size: 0, maxSize: 0})
     try {
       const data = await fetchCloud(account)
+      const at = Date.now()
+      listCache.current.set(key, {items: data.songs, size: data.size, maxSize: data.maxSize, at})
       setCloudInfo({size: data.size, maxSize: data.maxSize})
       setSongs(applyBindings(data.songs, account.id))
+      setUpdatedAt(at)
     } catch (cause) {
       if (!signal.aborted) setError(errorMessage(cause, '读取云盘失败'))
     } finally {
@@ -111,8 +140,18 @@ export function NeteaseView({active, onClose}: Props) {
     }
   }, [account])
 
-  const loadDaily = useCallback(async () => {
+  const loadDaily = useCallback(async (force = false) => {
     if (!account) return
+    const key = cacheKey(account.id, 'daily')
+    const cached = !force ? listCache.current.get(key) : undefined
+    if (cached) {
+      setError('')
+      setOpenPlaylistId('')
+      setPlaylistName('')
+      setSongs(applyBindings(cachedSongs(cached), account.id))
+      setUpdatedAt(cached.at)
+      return
+    }
     const signal = cancelPending()
     setLoading(true)
     setError('')
@@ -120,7 +159,11 @@ export function NeteaseView({active, onClose}: Props) {
     setPlaylistName('')
     setSongs([])
     try {
-      setSongs(applyBindings(await fetchDaily(account), account.id))
+      const songs = await fetchDaily(account)
+      const at = Date.now()
+      listCache.current.set(key, {items: songs, at})
+      setSongs(applyBindings(songs, account.id))
+      setUpdatedAt(at)
     } catch (cause) {
       if (!signal.aborted) setError(errorMessage(cause, '读取每日推荐失败'))
     } finally {
@@ -128,8 +171,18 @@ export function NeteaseView({active, onClose}: Props) {
     }
   }, [account])
 
-  const loadLibrary = useCallback(async () => {
+  const loadLibrary = useCallback(async (force = false) => {
     if (!account) return
+    const key = cacheKey(account.id, 'library')
+    const cached = !force ? listCache.current.get(key) : undefined
+    if (cached) {
+      setError('')
+      setOpenPlaylistId('')
+      setPlaylistName('')
+      setPlaylists(cachedPlaylists(cached))
+      setUpdatedAt(cached.at)
+      return
+    }
     const signal = cancelPending()
     setLoading(true)
     setError('')
@@ -137,7 +190,11 @@ export function NeteaseView({active, onClose}: Props) {
     setPlaylistName('')
     setSongs([])
     try {
-      setPlaylists(await fetchPlaylists(account))
+      const playlists = await fetchPlaylists(account)
+      const at = Date.now()
+      listCache.current.set(key, {items: playlists, at})
+      setPlaylists(playlists)
+      setUpdatedAt(at)
     } catch (cause) {
       if (!signal.aborted) setError(errorMessage(cause, '读取歌单失败'))
     } finally {
@@ -153,17 +210,28 @@ export function NeteaseView({active, onClose}: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [account?.id, tab])
 
-  const openPlaylist = useCallback(async (playlist: NeteasePlaylist) => {
+  const openPlaylist = useCallback(async (playlist: NeteasePlaylist, force = false) => {
     if (!account) return
+    const key = cacheKey(account.id, `playlist:${playlist.id}`)
+    const cached = !force ? listCache.current.get(key) : undefined
+    setOpenPlaylistId(playlist.id)
+    setPlaylistName(playlist.name)
+    if (cached) {
+      setError('')
+      setSongs(applyBindings(cachedSongs(cached), account.id))
+      setUpdatedAt(cached.at)
+      return
+    }
     const signal = cancelPending()
     setLoading(true)
     setError('')
-    setOpenPlaylistId(playlist.id)
-    setPlaylistName(playlist.name)
     setSongs([])
     try {
       const detail = await fetchPlaylistSongs(account, playlist.id)
+      const at = Date.now()
+      listCache.current.set(key, {items: detail.songs, at})
       setSongs(applyBindings(detail.songs, account.id))
+      setUpdatedAt(at)
     } catch (cause) {
       if (!signal.aborted) setError(errorMessage(cause, '读取歌单曲目失败'))
     } finally {
@@ -373,15 +441,16 @@ export function NeteaseView({active, onClose}: Props) {
                 <span className="netease-count">
                   {openPlaylistId ? playlistName : tab === 'cloud' ? '音乐云盘' : tab === 'daily' ? '每日推荐' : ''}
                   {songs.length > 0 && ` · ${songs.length} 首${matchedCount ? `，已匹配 ${matchedCount}` : ''}`}
+                  {updatedAt > 0 && <small className="netease-updated"> · 更新于 {formatUpdated(updatedAt)}</small>}
                 </span>
                 <div className="netease-toolbar-actions">
-                  <button onClick={() => {
-                    if (tab === 'cloud') void loadCloud()
-                    else if (tab === 'daily') void loadDaily()
+                  <button title="强制重新读取" onClick={() => {
+                    if (tab === 'cloud') void loadCloud(true)
+                    else if (tab === 'daily') void loadDaily(true)
                     else if (openPlaylistId) {
                       const target = playlists.find(item => item.id === openPlaylistId)
-                      if (target) void openPlaylist(target)
-                    } else void loadLibrary()
+                      if (target) void openPlaylist(target, true)
+                    } else void loadLibrary(true)
                   }} disabled={loading}><RefreshCw size={15} /> 刷新</button>
                   {songs.some(song => !song.bvid) && (
                     <button onClick={() => void matchAll()} disabled={batchBusy}>

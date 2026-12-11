@@ -15,6 +15,7 @@ import {chooseImportMatch} from './playlistImportModel'
 import {loadRecognitionUploaderAffinities} from './desktopApi'
 import {getVideoParts} from './videoPages'
 import {toTrack} from './collectionTrack'
+import {randomUuid} from '../shared/randomUuid'
 
 type Loose = Record<string, any>
 
@@ -94,18 +95,54 @@ export function errorMessage(cause: unknown, fallback: string): string {
   return fallback
 }
 
+/**
+ * 写入一条网易云诊断记录。
+ * 宿主 Rust 仅允许 area=playback/video 落盘（sync/startup 等会被判为无效），
+ * 故复用 playback + source=cloud 标识网易云数据，路由与失败原因放自由文本字段，
+ * 不新增 Rust 枚举。profile 校验需要携带当前 account_session。
+ */
+function neteaseDiagnostic(operation: string, stepPhase: 'started' | 'succeeded' | 'failed', route: string, detail: Record<string, unknown> = {}) {
+  if (!isTauri()) return
+  void (async () => {
+    const expectedAccountSession = await invoke<string>('account_session').catch(() => undefined)
+    const event = {
+      operation,
+      area: 'playback',
+      step: 'exchange',
+      outcome: stepPhase,
+      source: 'cloud',
+      code: route,
+      ...detail
+    }
+    await invoke('diagnostics_record', {event, expectedAccountSession})
+  })().catch(() => undefined)
+}
+
 /** 调用宿主内置路由。params 仅放置白名单声明的动态参数。 */
 async function request(account: NeteaseAccount, route: string, params: Record<string, string> = {}): Promise<Loose> {
   if (!isTauri()) throw unavailable()
-  const result = await invoke<{status: number; data: Loose}>('extension_service', {
-    route,
-    sourceId: account.id,
-    credential: account.credential,
-    params,
-    page: undefined,
-    session: undefined
-  })
-  return result?.data ?? {}
+  const operation = randomUuid() ?? 'netease-local'
+  const started = Date.now()
+  neteaseDiagnostic(operation, 'started', route, {pluginId: 'netease.cloud'})
+  try {
+    const result = await invoke<{status: number; data: Loose}>('extension_service', {
+      route,
+      sourceId: account.id,
+      credential: account.credential,
+      params,
+      page: undefined,
+      session: undefined
+    })
+    neteaseDiagnostic(operation, 'succeeded', route, {elapsedMs: Date.now() - started, pluginId: 'netease.cloud'})
+    return result?.data ?? {}
+  } catch (cause) {
+    neteaseDiagnostic(operation, 'failed', route, {
+      elapsedMs: Date.now() - started,
+      pluginId: 'netease.cloud',
+      initialCode: errorMessage(cause, '请求失败')
+    })
+    throw cause
+  }
 }
 
 function text(value: unknown, limit = 512): string | undefined {

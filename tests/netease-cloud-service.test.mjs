@@ -10,14 +10,21 @@ const {code} = await transform(source, {loader: 'ts', format: 'cjs'})
 
 function fixture(cloudResponses) {
   const calls = []
+  const diagnostics = []
   let index = 0
   const stubs = {
     '@tauri-apps/api/core': {
       isTauri: () => true,
       invoke: async (command, args) => {
+        if (command === 'diagnostics_record') {
+          diagnostics.push(args.event)
+          return undefined
+        }
+        if (command === 'account_session') return 'test-session'
         assert.equal(command, 'extension_service')
         calls.push(args)
         const value = cloudResponses[index++]
+        if (value instanceof Error) throw value
         return {status: 200, data: value}
       }
     },
@@ -26,11 +33,12 @@ function fixture(cloudResponses) {
     './playlistImportModel': {chooseImportMatch: () => undefined},
     './desktopApi': {loadRecognitionUploaderAffinities: async () => ({})},
     './videoPages': {getVideoParts: async () => ({parts: []})},
-    './collectionTrack': {toTrack: () => ({})}
+    './collectionTrack': {toTrack: () => ({})},
+    '../shared/randomUuid': {randomUuid: () => 'test-op-id'}
   }
   const module = {exports: {}}
   new Function('module', 'require', code)(module, dependency => stubs[dependency] ?? require(dependency))
-  return {api: module.exports, calls}
+  return {api: module.exports, calls, diagnostics}
 }
 
 const song = (id) => ({
@@ -79,4 +87,30 @@ test('fetchCloud handles a single empty page gracefully', async () => {
   const data = await api.fetchCloud({id: 'src-1', credential: 'token', label: '', nickname: ''})
   assert.equal(data.songs.length, 0)
   assert.equal(calls.length, 1)
+})
+
+const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+
+test('each request emits started/succeeded diagnostics with cloud source and route code', async () => {
+  const {api, diagnostics} = fixture([{code: 200, data: [], size: 0, maxSize: 0, hasMore: false}])
+  await api.fetchCloud({id: 'src-1', credential: 'token', label: '', nickname: ''})
+  await flush()
+  const cloud = diagnostics.filter(item => item.source === 'cloud')
+  assert.equal(cloud.length, 2)
+  assert.equal(cloud[0].area, 'playback')
+  assert.equal(cloud[0].step, 'exchange')
+  assert.equal(cloud[0].outcome, 'started')
+  assert.equal(cloud[0].code, 'netease.cloud-songs')
+  assert.equal(cloud[1].outcome, 'succeeded')
+  assert.ok(cloud[1].elapsedMs >= 0)
+})
+
+test('a failed request emits a failed diagnostic carrying the real backend error', async () => {
+  const {api, diagnostics} = fixture([new Error('响应体过大')])
+  await assert.rejects(() => api.fetchCloud({id: 'src-1', credential: 'token', label: '', nickname: ''}), /响应体过大/)
+  await flush()
+  const failed = diagnostics.find(item => item.outcome === 'failed')
+  assert.ok(failed)
+  assert.equal(failed.code, 'netease.cloud-songs')
+  assert.equal(failed.initialCode, '响应体过大')
 })
