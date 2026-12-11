@@ -24,9 +24,11 @@ env:
 jobs:
   ios:
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       BILIMUSIC_BUILD_NUMBER: ${{ inputs.build_number || 1 }}
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -42,7 +44,7 @@ jobs:
           key: ios-device
           cache-on-failure: true
       - run: xcodebuild -version
-      - run: brew install xcodegen libimobiledevice
+      - run: brew install xcodegen
       - run: npm ci
       - run: npm test
       - run: npm run ios:init
