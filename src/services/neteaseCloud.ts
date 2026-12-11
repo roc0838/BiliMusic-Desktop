@@ -81,6 +81,19 @@ export async function neteaseAccounts(): Promise<NeteaseAccount[]> {
   }))
 }
 
+/** 从 Tauri 后端错误中取出可读文案：Error / {message} / {error} / 纯字符串 / 兜底。 */
+export function errorMessage(cause: unknown, fallback: string): string {
+  if (cause instanceof Error && cause.message) return cause.message
+  if (cause && typeof cause === 'object') {
+    const record = cause as {message?: unknown; error?: unknown; code?: unknown}
+    if (typeof record.message === 'string' && record.message) return record.message
+    if (typeof record.error === 'string' && record.error) return record.error
+    if (typeof record.code === 'string' && record.code) return `${record.code}`
+  }
+  if (typeof cause === 'string' && cause) return cause
+  return fallback
+}
+
 /** 调用宿主内置路由。params 仅放置白名单声明的动态参数。 */
 async function request(account: NeteaseAccount, route: string, params: Record<string, string> = {}): Promise<Loose> {
   if (!isTauri()) throw unavailable()
@@ -250,8 +263,37 @@ export function parseDaily(response: Loose): NeteaseSong[] {
 // 高层数据接口
 // ---------------------------------------------------------------------------
 
+const CLOUD_PAGE_SIZE = 200
+const CLOUD_MAX_PAGES = 25
+
+/**
+ * 分批读取云盘，每批 200 首。
+ * 宿主后端对上游响应体有 2MB 上限（infrastructure/providers/netease.rs::MAX_BODY），
+ * 一次性 limit=1000 会因响应体超限而失败；分批可规避该限制。
+ */
 export async function fetchCloud(account: NeteaseAccount): Promise<CloudData> {
-  return parseCloud(await request(account, 'netease.cloud-songs'))
+  const songs: NeteaseSong[] = []
+  const seen = new Set<string>()
+  let size = 0
+  let maxSize = 0
+  let hasMore = false
+  for (let page = 0; page < CLOUD_MAX_PAGES; page++) {
+    const data = parseCloud(await request(account, 'netease.cloud-songs', {
+      limit: String(CLOUD_PAGE_SIZE),
+      offset: String(page * CLOUD_PAGE_SIZE)
+    }))
+    size = data.size || size
+    maxSize = data.maxSize || maxSize
+    hasMore = data.hasMore
+    for (const song of data.songs) {
+      if (seen.has(song.id)) continue
+      seen.add(song.id)
+      songs.push(song)
+    }
+    // 本批为空，或没有更多，或已累计到足够多，停止
+    if (!data.songs.length || !data.hasMore) break
+  }
+  return {songs, size, maxSize, hasMore}
 }
 
 export async function fetchProfile(account: NeteaseAccount): Promise<{userId?: string; nickname?: string}> {

@@ -62,7 +62,8 @@
     "provider": "netease",
     "kind": "account",
     "path": "/api/v1/cloud/get",
-    "parameters": {"limit": "1000", "offset": "0"},
+    "parameters": {"limit": "200", "offset": "0"},
+    "paramParameters": ["limit", "offset"],
     "fields": [
       "code",
       "data.songId", "data.songName", "data.artist", "data.fileSize",

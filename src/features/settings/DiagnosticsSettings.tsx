@@ -69,6 +69,26 @@ export function DiagnosticsViewer({onClose, large = false, operation, initialAre
       if (epoch === accountEpoch()) setNotice('复制失败，请重试')
     }
   }
+  const exportAll = async () => {
+    const epoch = accountEpoch()
+    setBusy(true)
+    try {
+      // 不受当前 operation / area 筛选影响，导出全部诊断记录。
+      const all = await diagnosticsRecent(undefined, undefined)
+      if (epoch !== accountEpoch()) return
+      if (!all.length) {
+        setNotice('暂无诊断记录')
+        return
+      }
+      const full = JSON.stringify({schemaVersion: 1, version: currentDisplayVersion, environment, exportedAt: new Date().toISOString(), records: all.slice().reverse()}, null, 2)
+      await copyText(full)
+      if (epoch === accountEpoch()) setNotice(`已复制全部 ${all.length} 条日志`)
+    } catch {
+      if (epoch === accountEpoch()) setNotice('导出全部日志失败，请重试')
+    } finally {
+      if (epoch === accountEpoch()) setBusy(false)
+    }
+  }
   const save = async () => {
     const epoch = accountEpoch()
     try {
@@ -159,6 +179,10 @@ export function DiagnosticsViewer({onClose, large = false, operation, initialAre
           <button type="button" disabled={!records?.length} onClick={() => setConfirm(true)} aria-label="清空记录">
             <Trash2 />
           </button>
+          <button type="button" disabled={!records?.length || !environment || busy} onClick={() => void exportAll()}>
+            <Copy />
+            导出全部日志
+          </button>
           <button type="button" disabled={!records?.length || !environment} onClick={() => void copy()}>
             <Copy />
             复制报告
@@ -221,12 +245,31 @@ export function DiagnosticsSettings({large = false}: {readonly large?: boolean})
       if (epoch === accountEpoch()) setCopied('复制失败，请重试')
     }
   }
+  const copyAll = async () => {
+    if (!environment) return
+    const epoch = accountEpoch()
+    try {
+      const records = await diagnosticsRecent(undefined, undefined)
+      if (epoch !== accountEpoch()) return
+      if (!records.length) {
+        setCopied('暂无诊断记录')
+        return
+      }
+      await copyText(JSON.stringify({schemaVersion: 1, version: currentDisplayVersion, environment, exportedAt: new Date().toISOString(), records: records.slice().reverse()}, null, 2))
+      if (epoch === accountEpoch()) setCopied(`已复制全部 ${records.length} 条日志`)
+    } catch {
+      if (epoch === accountEpoch()) setCopied('复制失败，请重试')
+    }
+  }
   return (
     <>
       <SettingsDisclosure icon={<Activity />} title="诊断记录" description="播放、下载、同步与启动">
         <div className="diagnostics-settings-actions">
           <button className="ui-btn ui-btn-secondary" type="button" onClick={() => setOpen(true)}>
             查看记录
+          </button>
+          <button className="ui-btn ui-btn-secondary" type="button" disabled={!environment} onClick={() => void copyAll()}>
+            导出全部日志
           </button>
           <button className="ui-btn ui-btn-secondary" type="button" disabled={!environment} onClick={() => void copyPlayback()}>
             复制播放诊断

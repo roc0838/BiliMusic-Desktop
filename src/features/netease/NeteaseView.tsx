@@ -12,6 +12,7 @@ import {createPlaylist, addTracksToPlaylist, saveLibraryTrack, listPlaylists} fr
 import {
   applyBindings,
   coverThumbnailUrl,
+  errorMessage,
   fetchCloud,
   fetchDaily,
   fetchPlaylistSongs,
@@ -73,7 +74,7 @@ export function NeteaseView({active, onClose}: Props) {
       setAccounts(list)
       setAccountId(current => list.some(item => item.id === current) ? current : (list[0]?.id ?? ''))
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '读取账号失败')
+      setError(errorMessage(cause, '读取账号失败'))
     } finally {
       setLoadingAccounts(false)
     }
@@ -96,12 +97,15 @@ export function NeteaseView({active, onClose}: Props) {
     setLoading(true)
     setError('')
     setOpenPlaylistId('')
+    setPlaylistName('')
+    setSongs([])
+    setCloudInfo({size: 0, maxSize: 0})
     try {
       const data = await fetchCloud(account)
       setCloudInfo({size: data.size, maxSize: data.maxSize})
       setSongs(applyBindings(data.songs, account.id))
     } catch (cause) {
-      if (!signal.aborted) setError(cause instanceof Error ? cause.message : '读取云盘失败')
+      if (!signal.aborted) setError(errorMessage(cause, '读取云盘失败'))
     } finally {
       if (!signal.aborted) setLoading(false)
     }
@@ -113,10 +117,12 @@ export function NeteaseView({active, onClose}: Props) {
     setLoading(true)
     setError('')
     setOpenPlaylistId('')
+    setPlaylistName('')
+    setSongs([])
     try {
       setSongs(applyBindings(await fetchDaily(account), account.id))
     } catch (cause) {
-      if (!signal.aborted) setError(cause instanceof Error ? cause.message : '读取每日推荐失败')
+      if (!signal.aborted) setError(errorMessage(cause, '读取每日推荐失败'))
     } finally {
       if (!signal.aborted) setLoading(false)
     }
@@ -128,10 +134,12 @@ export function NeteaseView({active, onClose}: Props) {
     setLoading(true)
     setError('')
     setOpenPlaylistId('')
+    setPlaylistName('')
+    setSongs([])
     try {
       setPlaylists(await fetchPlaylists(account))
     } catch (cause) {
-      if (!signal.aborted) setError(cause instanceof Error ? cause.message : '读取歌单失败')
+      if (!signal.aborted) setError(errorMessage(cause, '读取歌单失败'))
     } finally {
       if (!signal.aborted) setLoading(false)
     }
@@ -152,11 +160,12 @@ export function NeteaseView({active, onClose}: Props) {
     setError('')
     setOpenPlaylistId(playlist.id)
     setPlaylistName(playlist.name)
+    setSongs([])
     try {
       const detail = await fetchPlaylistSongs(account, playlist.id)
       setSongs(applyBindings(detail.songs, account.id))
     } catch (cause) {
-      if (!signal.aborted) setError(cause instanceof Error ? cause.message : '读取歌单曲目失败')
+      if (!signal.aborted) setError(errorMessage(cause, '读取歌单曲目失败'))
     } finally {
       if (!signal.aborted) setLoading(false)
     }
@@ -190,7 +199,7 @@ export function NeteaseView({active, onClose}: Props) {
       void usePlayerStore.getState().playFromList([track], track.id, source)
       setNotice(`正在播放：${song.title}${binding ? '' : '（自动匹配）'}`)
     } catch (cause) {
-      if (!signal.aborted) setError(cause instanceof Error ? cause.message : '播放失败')
+      if (!signal.aborted) setError(errorMessage(cause, '播放失败'))
     } finally {
       setBusySong('')
     }
@@ -207,7 +216,7 @@ export function NeteaseView({active, onClose}: Props) {
       usePlayerStore.getState().enqueue([track])
       setNotice(`已加入播放队列：${song.title}`)
     } catch (cause) {
-      if (!signal.aborted) setError(cause instanceof Error ? cause.message : '入队失败')
+      if (!signal.aborted) setError(errorMessage(cause, '入队失败'))
     } finally {
       setBusySong('')
     }
@@ -230,7 +239,7 @@ export function NeteaseView({active, onClose}: Props) {
       await addTracksToPlaylist(playlist.id, [stored.id], true)
       setNotice(`已加入歌单「网易云音乐」：${song.title}`)
     } catch (cause) {
-      if (!signal.aborted) setError(cause instanceof Error ? cause.message : '加入歌单失败')
+      if (!signal.aborted) setError(errorMessage(cause, '加入歌单失败'))
     } finally {
       setBusySong('')
     }
