@@ -22,6 +22,7 @@ const {outputFiles} = await build({
           contents: args.path.endsWith('desktopApi')
             ? `
       export const inDesktopShell=true;
+      export const loadRecognitionUploaderAffinities=async()=>new Map();
       export const commandErrorMessage=e=>e.message||String(e);
       export const listPlaylistTracks=async()=>globalThis.__importTest.tracks||[];
       export const searchBilibili=async keyword=>({items:await globalThis.__importTest.search(keyword)});

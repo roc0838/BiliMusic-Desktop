@@ -21,7 +21,7 @@ const {outputFiles} = await build({
           loader: 'js',
           contents:
             path === 'api'
-              ? 'export const inDesktopShell=true;export const searchBilibili=(...args)=>window.fixture.search(...args);export const getVideoParts=(...args)=>window.fixture.detail(...args);export const listPlaylistTracks=async()=>[];export const commandErrorMessage=e=>e.message||String(e)'
+              ? 'export const inDesktopShell=true;export const searchBilibili=(...args)=>window.fixture.search(...args);export const getVideoParts=(...args)=>window.fixture.detail(...args);export const listPlaylistTracks=async()=>[];export const commandErrorMessage=e=>e.message||String(e);export const loadRecognitionUploaderAffinities=async()=>new Map()'
               : path === 'scope'
                 ? 'export const accountEpoch=()=>1'
                 : 'export const invoke=(...args)=>window.fixture.invoke(...args)'

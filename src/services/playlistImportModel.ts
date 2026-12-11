@@ -1,6 +1,6 @@
 import {primarySongTitle, recognizeSong, songEditions, songTextIdentity as normalized} from '../domain/songIdentity'
 import type {ExternalSong} from '../domain/songIdentity'
-import {rankImportSongCandidates, type SongCandidate} from './externalSongMatch'
+import {rankImportSongCandidates, type ImportRankingOptions, type SongCandidate} from './externalSongMatch'
 import type {Track} from '../domain/track'
 
 import type {ImportSong} from '../domain/importedEntry'
@@ -62,10 +62,11 @@ export function importKeyword(song: ExternalSong, simple = false) {
 /** Choose a useful default without making near-identical uploads require review.
  * Version conflicts and clear wrong-song/wrong-duration results are still skipped.
  */
-export function chooseImportMatch(song: ImportSong, choices: ImportChoice[]): ImportChoice | undefined {
+export function chooseImportMatch(song: ImportSong, choices: ImportChoice[], options?: ImportRankingOptions): ImportChoice | undefined {
   const scored = rankImportSongCandidates(
     song,
-    choices.map(choice => choice.evidence)
+    choices.map(choice => choice.evidence),
+    options
   ).ranked
   for (const item of scored) {
     const c = item.candidate

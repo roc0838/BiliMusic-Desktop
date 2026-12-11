@@ -98,7 +98,7 @@ test('oversized text is capped in the disclosure summary and editor on both layo
 })
 
 const typography = [...globSync('src/**/*.css')].map(file => [file, read(file).replace(/\/\*[\s\S]*?\*\//g, '')])
-const independentMedia = /\.(?:lyrics-scroll|lyric-secondary|floating-lyric-line|floating-settings-preview|large-lyric-line|large-lyric-secondary)\b/
+const independentMedia = /\.(?:lyrics-scroll|lyric-secondary|floating-lyric-line|floating-settings-preview|large-lyric-window|large-lyric-line|large-lyric-secondary)\b/
 const sizeToken = /^var\(--(?:text-[\w-]+|plugin-(?:title|heading|meta|body))\)$/
 const inheritedSize = /^(?:inherit|0|[\d.]+em)$/
 const carRootSize = /^calc\((?:16|22)px \* var\(--large-scale\)\)$/

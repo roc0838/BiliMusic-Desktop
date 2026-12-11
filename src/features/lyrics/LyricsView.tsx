@@ -60,13 +60,14 @@ import {CopyPlaybackDiagnostics, PlaybackErrorText} from '../player/PlaybackErro
 import type {PlaybackIssue} from '../player/playbackIssue'
 import {VideoStartup} from './VideoStartup'
 import {isPlaybackOffline, useOfflinePlayback} from '../player/offlinePlayback'
-import {nextLyricsMediaPreference, shouldLoadLyricsVideo, type LyricsMediaMode} from './lyricsMediaMode'
+import {canPlayLyricsVideo, nextLyricsMediaPreference, shouldLoadLyricsVideo, type LyricsMediaMode} from './lyricsMediaMode'
 import {Heart} from '../../shared/icons'
 import {accountEpoch} from '../../services/accountScope'
 import {createBiasWriter, roundedLyricBias} from './biasWriter'
 import {LyricsBiasControl} from './LyricsBiasControl'
 import {useAutoLyricAlignment} from './useAutoLyricAlignment'
 import {createLyricSpringController, lyricAnchorRatio, lyricInterludeState, lyricLineVisual, lyricScrollTarget} from './appleLyricMotion'
+import {useLyricWindow} from './useLyricWindow'
 
 const danmakuDensityLabels = ['1/8', '1/4', '1/2', '全屏']
 
@@ -143,6 +144,7 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
     return titleAvailable && accountEpoch() === titleEpoch && logicalPlaybackIdentity() === titlePlayback && active?.source.cid === current?.source.cid && Boolean(active && bilibiliVideoLink(active.source) === titleLink)
   }
   const bvid = current?.source.provider === 'bilibili' ? current.source.bvid : ''
+  const cid = current?.source.cid || 0
   const videoDetail = useSourceTitleMetadata(current)
   const season = videoDetail?.season || current?.sourceTitleContext?.season
   const coverUrl = current?.coverUrl || videoDetail?.coverUrl
@@ -157,22 +159,34 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
   const [loading, setLoading] = useState(false)
   const subtitles = useBiliSubtitles()
   const [error, setError] = useState('')
-  const lineRefs = useRef<Array<HTMLParagraphElement | null>>([])
+  const lineRefs = useRef(new Map<number, HTMLParagraphElement>())
+  const getLine = (index: number) => lineRefs.current.get(index)
   const scrollRef = useRef<HTMLDivElement>(null)
   const scrollContentRef = useRef<HTMLDivElement>(null)
   const offline = isPlaybackOffline(useOfflinePlayback(state => state.offline))
   const [videoOfflineNotice, setVideoOfflineNotice] = useState(false)
-  const videoScope = `${titleEpoch}:${titlePlayback}:${current?.id ?? ''}`
+  const videoScope = `${titleEpoch}:${titlePlayback}:${current?.id ?? ''}:${bvid}:${cid}`
   const [mediaPreference, setMediaPreference] = useState<LyricsMediaMode>(() => (localStorage.getItem('lyrics-media-mode') === 'video' ? 'video' : 'cover'))
   const [videoFailedScope, setVideoFailedScope] = useState<string>()
   const [videoIssue, setVideoIssue] = useState<{scope: string; issue: PlaybackIssue}>()
   const videoSelected = mediaPreference === 'video'
   const videoToggleLabel = videoSelected ? '显示封面' : '播放视频'
-  const mediaMode = bvid && !offline && videoFailedScope !== videoScope ? mediaPreference : 'cover'
+  // Keep the selected surface while the current track's source and frame load.
+  const mediaMode = canPlayLyricsVideo(current, offline, status === 'resolving') && videoFailedScope !== videoScope ? mediaPreference : 'cover'
   const artworkFit = useArtworkFit(coverUrl, mediaMode === 'cover', compact)
   const [videoSource, setVideoSource] = useState<{scope: string; url: string; codecs: string; revision: number; diagnostic: VideoDiagnosticTrace} | null>(null)
   const videoUrl = videoSource?.scope === videoScope ? videoSource?.url || '' : ''
-  const [readyVideoUrl, setReadyVideoUrl] = useState('')
+  const [readyVideo, setReadyVideo] = useState<{scope: string; url: string}>()
+  const markVideoReady = useCallback((url: string) => setReadyVideo({scope: videoScope, url}), [videoScope])
+  const failVideo = useCallback(
+    (issue: PlaybackIssue) => {
+      if (titleEpoch !== accountEpoch() || titlePlayback !== logicalPlaybackIdentity() || isPlaybackOffline()) return
+      setVideoSource(source => (source?.scope === videoScope ? null : source))
+      setVideoFailedScope(videoScope)
+      setVideoIssue({scope: videoScope, issue})
+    },
+    [titleEpoch, titlePlayback, videoScope, setVideoFailedScope, setVideoIssue]
+  )
   const videoCover = useRef<HTMLDivElement>(null)
   const mediaFade = useRef<Animation | undefined>(undefined)
   useLayoutEffect(
@@ -210,8 +224,8 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
     }
   }, [videoFullscreen])
   useEffect(() => {
-    if (!open || mediaMode !== 'video') setVideoFullscreen(false)
-  }, [open, mediaMode, setVideoFullscreen])
+    if (fullscreenRequested && (!open || mediaMode !== 'video')) setVideoFullscreen(false)
+  }, [fullscreenRequested, open, mediaMode, setVideoFullscreen])
   const [danmakuVisible, setDanmakuVisible] = useState(() => localStorage.getItem('danmakuVisible') !== 'false')
   const [danmakuSize, setDanmakuSize] = useState(() => Number(localStorage.getItem('danmakuSize') || 1))
   const [danmakuOpacity, setDanmakuOpacity] = useState(() => Number(localStorage.getItem('danmakuOpacity') || 0.8))
@@ -260,6 +274,7 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
   }, [])
   const springRef = useRef<ReturnType<typeof createLyricSpringController> | null>(null)
   if (!springRef.current) springRef.current = createLyricSpringController()
+  const releaseFollowMotion = useCallback(() => springRef.current?.releaseForUserScroll(), [])
   const prevActiveRef = useRef(-1)
   const anchorRatio = lyricAnchorRatio(compact)
   const anchorRatioRef = useRef(anchorRatio)
@@ -273,32 +288,6 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
     },
     []
   )
-  const updateBrowseLine = () => {
-    if (!scrollRef.current) return
-    browseActivityRef.current = Date.now()
-    const scroll = scrollRef.current,
-      anchor = scroll.getBoundingClientRect().top + scroll.clientHeight * anchorRatioRef.current
-    let closest = -1,
-      distance = Infinity
-    lineRefs.current.forEach((line, index) => {
-      if (!line) {
-        return
-      }
-      const rect = line.getBoundingClientRect(),
-        delta = Math.abs(rect.top + rect.height / 2 - anchor)
-      if (delta < distance) {
-        distance = delta
-        closest = index
-      }
-    })
-    setBrowseIndex(closest)
-  }
-  const browseLyrics = () => {
-    springRef.current?.releaseForUserScroll()
-    browseActivityRef.current = Date.now()
-    setBrowsingLyrics(true)
-    updateBrowseLine()
-  }
   const [hoveredLine, setHoveredLine] = useState<number | null>(null)
   const [biasActivity, setBiasActivity] = useState(0)
   const storedRef = useRef(stored)
@@ -316,14 +305,14 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
   }
   const [biasWriter] = useState(() => {
     return createBiasWriter(
-      (expected, value) => setStoredLyricsBias(expected.trackId, value, expected),
+      (expected, value) => setStoredLyricsBias(expected.trackId, value, expected, 'manual'),
       (expected, _, error) => {
         const current = storedRef.current
         setBiasSaveError(Boolean(error) && !(error instanceof LyricBiasConflict))
         if (error instanceof LyricBiasConflict) {
           applyBiasConflict(error.lyrics)
         } else if (error && current) {
-          const restored = {...current, biasMs: expected.biasMs}
+          const restored = {...current, biasMs: expected.biasMs, biasSource: expected.biasSource}
           storedRef.current = restored
           setStored(restored)
           window.dispatchEvent(new CustomEvent('bilimusic-lyric-bias', {detail: restored}))
@@ -365,7 +354,6 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
   })
   useEffect(() => {
     if (open) return
-    setVideoFullscreen(false)
     void biasWriter.flush()
   }, [open, biasWriter])
   const lyricRequest = useRef(0)
@@ -374,7 +362,7 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
   useEffect(() => {
     const subscription = listen('media-proxy-restarted', () => {
       setVideoSource(null)
-      setReadyVideoUrl('')
+      setReadyVideo(undefined)
       setVideoRetry(value => value + 1)
     }).catch(() => undefined)
     return () => {
@@ -387,9 +375,10 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
       const lyrics = (event as CustomEvent<StoredLyrics>).detail
       if (lyrics.trackId !== current?.id) return
       ++lyricRequest.current
+      const previous = storedRef.current
       storedRef.current = lyrics
       setStored(lyrics)
-      setLines(storedLyricLines(lyrics))
+      if (previous?.writeToken !== lyrics.writeToken || previous?.parsedJson !== lyrics.parsedJson) setLines(storedLyricLines(lyrics))
       setLoading(false)
       setError('')
     }
@@ -449,22 +438,19 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
     setSeasonOpen(false)
     setPartsOpen(false)
     setControlsShown(false)
-    setVideoFullscreen(false)
     setCommentsOpen(false)
     setChooserOpen(false)
     setEditing(null)
     setBiasOpen(false)
-    setVideoFailedScope(undefined)
-    setVideoIssue(undefined)
   }, [current?.id])
 
   useEffect(() => {
     const request = ++videoRequest.current,
       epoch = accountEpoch()
-    if (!current || !bvid || !shouldLoadLyricsVideo(mediaPreference, isPlaybackOffline(offline), open, current.source.cid)) return
+    if (!bvid || !shouldLoadLyricsVideo(mediaPreference, offline, open, cid)) return
     const existing = videoSource?.scope === videoScope ? videoSource : undefined
     if (existing?.revision === videoRetry) return
-    void getDiagnosticVideoSource(bvid, current.source.cid)
+    void getDiagnosticVideoSource(bvid, cid)
       .then(source => {
         if (request !== videoRequest.current || epoch !== accountEpoch() || titlePlayback !== logicalPlaybackIdentity() || isPlaybackOffline()) return
         setVideoFailedScope(undefined)
@@ -479,22 +465,22 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
     return () => {
       ++videoRequest.current
     }
-  }, [open, videoScope, current?.source.cid, bvid, mediaPreference, offline, videoRetry])
+  }, [open, videoScope, cid, bvid, mediaPreference, offline, videoRetry])
 
   const reloadVideo = useCallback(
     async (compatible: boolean) => {
-      if (!current || isPlaybackOffline() || !videoSelected) return
+      if (!bvid || !shouldLoadLyricsVideo(mediaPreference, isPlaybackOffline(), open, cid) || titleEpoch !== accountEpoch() || titlePlayback !== logicalPlaybackIdentity()) return false
       const request = ++videoRequest.current,
         epoch = accountEpoch()
-      const source = await getDiagnosticVideoSource(current.source.bvid, current.source.cid, true, compatible, videoSource?.scope === videoScope ? videoSource.diagnostic : undefined)
-      if (request !== videoRequest.current || epoch !== accountEpoch() || titlePlayback !== logicalPlaybackIdentity() || isPlaybackOffline()) return
-      setReadyVideoUrl('')
+      const source = await getDiagnosticVideoSource(bvid, cid, true, compatible, videoSource?.scope === videoScope ? videoSource.diagnostic : undefined)
+      if (request !== videoRequest.current || epoch !== accountEpoch() || titlePlayback !== logicalPlaybackIdentity() || isPlaybackOffline()) return false
+      setReadyVideo(undefined)
       setVideoSource({scope: videoScope, url: source.videoUrl, codecs: source.codecs, revision: videoRetry, diagnostic: source.diagnostic})
     },
-    [videoScope, videoRetry, videoSelected, videoSource?.diagnostic]
+    [bvid, cid, mediaPreference, open, titleEpoch, titlePlayback, videoScope, videoRetry, videoSource]
   )
 
-  const videoReady = Boolean(videoUrl && readyVideoUrl === videoUrl)
+  const videoReady = Boolean(videoUrl && readyVideo?.scope === videoScope && readyVideo.url === videoUrl)
   useEffect(() => {
     if (isMobile && mediaMode === 'video' && videoReady) revealControls()
   }, [mediaMode, videoReady, videoFullscreen, revealControls])
@@ -508,7 +494,6 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
     setControlsShown(shown => !shown)
     setControlsTouched(Date.now())
   }
-  const cid = current?.source.cid || 0
   const danmaku = useQuery({
     queryKey: ['video-danmaku', cid],
     queryFn: () => getDanmaku(cid),
@@ -534,7 +519,7 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
       ++videoRequest.current
       setVideoOfflineNotice(false)
       setVideoSource(null)
-      setReadyVideoUrl('')
+      setReadyVideo(undefined)
       setVideoFailedScope(undefined)
       setVideoIssue(undefined)
       setError('')
@@ -583,7 +568,9 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
     track: current,
     stored,
     lines,
-    enabled: biasOpen && syncedLyrics && !subtitles.lines,
+    enabled: false,
+    manualEnabled: biasOpen && syncedLyrics && !subtitles.lines,
+    biasOpen,
     onConflict: latest => {
       if (storedRef.current === stored) applyBiasConflict(latest)
     },
@@ -617,6 +604,34 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
   const clockIndex = useLyricClockIndex(displayLines, liveClock?.() ?? lyricTimeMs, liveClock)
   // Hold the highlighted line through gaps until the next line starts.
   const activeIndex = subtitles.lines || syncedLyrics ? clockIndex : -1
+  const lyricRange = useLyricWindow(displayLines, timingPreview ? (hoveredLine ?? activeIndex) : activeIndex, browsingLyrics, scrollRef, compact ? 60 : 72, anchorRatio, releaseFollowMotion)
+  const browseTarget = lyricRange.windowed ? lyricRange.browseIndex : browseIndex
+  const updateBrowseLine = () => {
+    const scroll = scrollRef.current
+    if (!scroll) return
+    browseActivityRef.current = Date.now()
+    if (lyricRange.windowed) {
+      lyricRange.updateBrowse()
+      return
+    }
+    const anchor = scroll.getBoundingClientRect().top + scroll.clientHeight * anchorRatioRef.current
+    let closest = -1,
+      distance = Infinity
+    lineRefs.current.forEach((line, index) => {
+      const rect = line.getBoundingClientRect(),
+        delta = Math.abs(rect.top + rect.height / 2 - anchor)
+      if (delta < distance || (delta === distance && index < closest)) {
+        distance = delta
+        closest = index
+      }
+    })
+    setBrowseIndex(closest)
+  }
+  const browseLyrics = () => {
+    releaseFollowMotion()
+    setBrowsingLyrics(true)
+    updateBrowseLine()
+  }
   const interludeBefore = usePlayerStore(state => (open && clickableLyrics && !browsingLyrics ? lyricInterludeState(displayLines, state.progressSeconds * 1000 - biasMs)?.beforeIndex : undefined))
 
   useLayoutEffect(() => {
@@ -625,7 +640,6 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
     prevActiveRef.current = -1
     instantCenter.current = true
     seekCenter.current = false
-    lineRefs.current.length = displayLines.length
     springRef.current?.stop()
   }, [current?.id, displayLines])
   useEffect(() => {
@@ -654,7 +668,7 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
       const active = content?.querySelector<HTMLParagraphElement>('p.active')
       if (content && active && !scroll.matches('.lyrics-timing-preview:hover')) {
         const target = lyricScrollTarget(content.offsetTop + active.offsetTop, active.offsetHeight, scroll.clientHeight, ratio)
-        springRef.current?.animate(scroll, content, target, lineRefs.current, -1, -1, true)
+        springRef.current?.animate(scroll, content, target, getLine, -1, -1, true)
       }
     }
     const observer = new ResizeObserver(syncSpacers)
@@ -675,18 +689,19 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
     // drops the decorative per-line cascade; lyrics.css drops the rest.
     const instant = instantCenter.current || seekChangedLine || biasOpen
     if (seekChangedLine) seekCenter.current = false
-    const line = lineRefs.current[activeIndex]
+    const line = getLine(activeIndex)
     if (line) {
       const target = lyricScrollTarget(content.offsetTop + line.offsetTop, line.offsetHeight, scroll.clientHeight, anchorRatio)
       const currentTime = displayLines[activeIndex].timeMs
       const previousTime = displayLines[activeIndex - 1]?.timeMs ?? -Infinity
       const nextTime = displayLines[activeIndex + 1]?.timeMs ?? Infinity
       const intervalMs = Math.min(currentTime - previousTime, nextTime - currentTime) / usePlayerStore.getState().rate
-      springRef.current?.animate(scroll, content, target, lineRefs.current, activeIndex, prevActiveRef.current, instant, intervalMs, reduced || isOHOS)
+      const distant = lyricRange.windowed && Math.abs(target - scroll.scrollTop) > scroll.clientHeight * 3
+      springRef.current?.animate(scroll, content, target, getLine, activeIndex, prevActiveRef.current, instant || distant, intervalMs, reduced || isOHOS)
       prevActiveRef.current = activeIndex
       instantCenter.current = false
     } else if (activeIndex < 0 && displayLines.length > 0 && (instant || prevActiveRef.current >= 0)) {
-      springRef.current?.animate(scroll, content, 0, lineRefs.current, -1, -1, true)
+      springRef.current?.animate(scroll, content, 0, getLine, -1, -1, true)
       prevActiveRef.current = -1
       instantCenter.current = false
     }
@@ -697,7 +712,7 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
     if (!current || !lyrics || lyrics.trackId !== current.id || autoAlignment.busy) return
     const epoch = accountEpoch(),
       playback = usePlayerStore.getState().current
-    const next = {...lyrics, biasMs: roundedLyricBias(lyrics.biasMs + delta)}
+    const next: StoredLyrics = {...lyrics, biasMs: roundedLyricBias(lyrics.biasMs + delta), biasSource: 'manual'}
     storedRef.current = next
     window.dispatchEvent(new CustomEvent('bilimusic-lyric-bias', {detail: next}))
     setStored(next)
@@ -1024,6 +1039,7 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
                       onClick={() => {
                         close()
                         setHoveredLine(null)
+                        autoAlignment.openBiasEditor()
                         setBiasOpen(true)
                         setBiasActivity(Date.now())
                       }}
@@ -1062,7 +1078,7 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
       <div className={videoFullscreen ? 'lyrics-album-pane video-fullscreen' : 'lyrics-album-pane'}>
         <div className="lyrics-media" ref={artworkFit.stage}>
           <div ref={videoCover} style={artworkFit.style} className={mediaMode === 'video' ? 'lyrics-cover video-active' : 'lyrics-cover'} data-swipe-cover={swipeCover || undefined} data-media-mode={mediaMode} {...(swipeCover ? coverDrag : {})}>
-            {videoUrl && videoSelected && !offline && <SyncedVideo key={current?.id} onReload={reloadVideo} src={videoUrl} poster={coverUrl} track={current} codecs={videoSource?.codecs} diagnostic={videoSource?.diagnostic} active={mediaMode === 'video'} suspended={!open} onReady={setReadyVideoUrl} />}
+            {videoUrl && mediaMode === 'video' && <SyncedVideo key={videoScope} onReload={reloadVideo} src={videoUrl} poster={coverUrl} track={current} codecs={videoSource?.codecs} diagnostic={videoSource?.diagnostic} active suspended={!open} onReady={markVideoReady} onFailed={failVideo} />}
             {mediaMode === 'video' ? (
               <>
                 {!videoUrl && <VideoStartup key={current.id} poster={coverUrl} message={open ? '正在解析视频线路…' : undefined} />}
@@ -1191,7 +1207,8 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
         onPointerLeave={() => setHoveredLine(null)}
         className={`lyrics-scroll${timingPreview ? ' lyrics-timing-preview' : ''}`}
         data-browsing={browsingLyrics || undefined}
-        aria-live="polite"
+        style={lyricRange.windowed ? ({'--lyric-window-top': `${lyricRange.topSpacerPx}px`, '--lyric-window-bottom': `${lyricRange.bottomSpacerPx}px`} as CSSProperties) : undefined}
+        aria-live={lyricRange.windowed ? undefined : 'polite'}
       >
         {loading && !displayLines.length ? (
           <div className="lyrics-status">
@@ -1200,7 +1217,8 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
           </div>
         ) : displayLines.length ? (
           <div className="lyric-scroll-content" ref={scrollContentRef}>
-            {displayLines.map((line, index) => {
+            {displayLines.slice(lyricRange.start, lyricRange.end).map((line, offset) => {
+              const index = lyricRange.start + offset
               const visual = lyricLineVisual(index, activeIndex, browsingLyrics || timingPreview)
               const showInterlude = interludeBefore === index && index > activeIndex
               const active = index === activeIndex
@@ -1231,12 +1249,14 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
                   {showInterlude && <LyricInterlude lines={displayLines} biasMs={biasMs} />}
                   <p
                     ref={node => {
-                      lineRefs.current[index] = node
+                      if (node) lineRefs.current.set(index, node)
+                      else lineRefs.current.delete(index)
                     }}
+                    data-lyric-index={lyricRange.windowed ? index : undefined}
                     style={{'--lyric-blur': isOHOS ? undefined : `${visual.blurPx}px`, '--lyric-opacity': String(visual.opacity)} as CSSProperties}
                     data-lyric-clickable={clickableLyrics || undefined}
                     data-playback-space-pointer={(!timingPreview && clickableLyrics) || undefined}
-                    className={`${index === activeIndex ? 'active' : index < activeIndex ? 'past' : ''}${timingPreview && hoveredLine === index ? ' timing-target' : ''}${browsingLyrics && clickableLyrics && browseIndex === index ? ' browse-target' : ''}`}
+                    className={`${index === activeIndex ? 'active' : index < activeIndex ? 'past' : ''}${timingPreview && hoveredLine === index ? ' timing-target' : ''}${browsingLyrics && clickableLyrics && browseTarget === index ? ' browse-target' : ''}`}
                     onPointerEnter={
                       timingPreview
                         ? event => {
@@ -1253,7 +1273,7 @@ export function LyricsView({open = true, duplicatePreview, chapters, fullscreenR
                       </span>
                       {supplementMode !== 'off' && line[supplementMode] && <span className="lyric-secondary">{line[supplementMode]}</span>}
                     </span>
-                    {browsingLyrics && clickableLyrics && browseIndex === index && (
+                    {browsingLyrics && clickableLyrics && browseTarget === index && (
                       <button
                         type="button"
                         data-playback-space-pointer

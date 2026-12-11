@@ -25,11 +25,20 @@ pub struct CommentItem {
     pub avatar_url: String,
     pub message: String,
     pub emotes: std::collections::HashMap<String, String>,
+    pub pictures: Vec<CommentPicture>,
     pub created_at: i64,
     pub like_count: i64,
     pub liked: bool,
     pub reply_count: i64,
     pub replies: Vec<CommentItem>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentPicture {
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Deserialize, Default)]
@@ -96,6 +105,34 @@ struct ReplyContent {
     #[serde(default)]
     message: String,
     emote: Option<std::collections::HashMap<String, ReplyEmote>>,
+    #[serde(default)]
+    pictures: Option<Vec<ReplyPicture>>,
+}
+
+#[derive(Deserialize)]
+struct ReplyPicture {
+    #[serde(default)]
+    img_src: serde_json::Value,
+    #[serde(default)]
+    img_width: serde_json::Value,
+    #[serde(default)]
+    img_height: serde_json::Value,
+}
+
+impl ReplyPicture {
+    fn into_picture(self) -> Option<CommentPicture> {
+        let dimension = |value: serde_json::Value| {
+            value
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .unwrap_or_default()
+        };
+        Some(CommentPicture {
+            url: comment_media_url(self.img_src.as_str()?)?,
+            width: dimension(self.img_width),
+            height: dimension(self.img_height),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -223,6 +260,21 @@ impl BilibiliProvider {
     }
 }
 
+fn comment_media_url(value: &str) -> Option<String> {
+    let url = Url::parse(&normalize_url(value)).ok()?;
+    let host = url.host_str()?;
+    (url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && ["hdslb.com", "biliimg.com"].iter().any(|domain| {
+            host == *domain
+                || host
+                    .strip_suffix(*domain)
+                    .is_some_and(|prefix| prefix.ends_with('.'))
+        }))
+    .then(|| url.to_string())
+}
+
 fn comment_from_raw(raw: RawReply) -> CommentItem {
     let id = raw.rpid;
     let root_id = if raw.root == 0 { id } else { raw.root };
@@ -242,20 +294,15 @@ fn comment_from_raw(raw: RawReply) -> CommentItem {
             .unwrap_or_default()
             .into_iter()
             .take(64)
-            .filter_map(|(token, emote)| {
-                let url = Url::parse(&normalize_url(&emote.url)).ok()?;
-                let host = url.host_str()?;
-                (url.scheme() == "https"
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && ["hdslb.com", "biliimg.com"].iter().any(|domain| {
-                        host == *domain
-                            || host
-                                .strip_suffix(*domain)
-                                .is_some_and(|prefix| prefix.ends_with('.'))
-                    }))
-                .then(|| (token, url.to_string()))
-            })
+            .filter_map(|(token, emote)| Some((token, comment_media_url(&emote.url)?)))
+            .collect(),
+        pictures: raw
+            .content
+            .pictures
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(ReplyPicture::into_picture)
+            .take(9)
             .collect(),
         created_at: raw.ctime,
         like_count: raw.like_count,
@@ -326,6 +373,92 @@ fn comment_reply_page_from_data(data: ReplyData, requested: i64) -> CommentPage 
 
 #[cfg(test)]
 mod tests {
+    use super::{CommentPicture, RawReply, comment_from_raw};
+    use serde_json::{from_value, json, to_value};
+
+    #[test]
+    fn comment_pictures_are_parsed_in_both_comment_endpoints() {
+        let landscape = json!({"img_src": "http://i0.hdslb.com/landscape.png", "img_width": 1440, "img_height": 1080, "img_size": 1.5});
+        let portrait = json!({"img_src": "//i1.biliimg.com/portrait.png", "img_width": 300, "img_height": 900});
+        let unknown_size = json!({"img_src": "https://i2.hdslb.com/unknown.png", "img_width": -1});
+        let root = json!({"rpid": 1, "member": {}, "content": {"pictures": [landscape, portrait, unknown_size]}});
+        let nested =
+            json!({"rpid": 2, "root": 1, "member": {}, "content": {"pictures": [portrait]}});
+        let mut root_with_reply = root;
+        root_with_reply["replies"] = json!([nested]);
+
+        let data = from_value(json!({"replies": [root_with_reply]})).unwrap();
+        let page = super::comment_page_from_data(data, 1);
+        let portrait = CommentPicture {
+            url: "https://i1.biliimg.com/portrait.png".into(),
+            width: 300,
+            height: 900,
+        };
+        assert_eq!(
+            page.items[0].pictures,
+            [
+                CommentPicture {
+                    url: "https://i0.hdslb.com/landscape.png".into(),
+                    width: 1440,
+                    height: 1080,
+                },
+                portrait.clone(),
+                CommentPicture {
+                    url: "https://i2.hdslb.com/unknown.png".into(),
+                    width: 0,
+                    height: 0,
+                },
+            ]
+        );
+        let replies = super::comment_reply_page_from_data(
+            from_value(json!({"replies": [nested]})).unwrap(),
+            1,
+        );
+        assert_eq!(page.items[0].replies[0].pictures, replies.items[0].pictures);
+        assert_eq!(replies.items[0].pictures, [portrait]);
+    }
+
+    #[test]
+    fn comment_pictures_keep_at_most_nine_valid_bilibili_urls() {
+        let mut pictures = vec![
+            json!({}),
+            json!({"img_src": ""}),
+            json!({"img_src": "https://"}),
+            json!({"img_src": "ftp://i0.hdslb.com/file.png"}),
+            json!({"img_src": "javascript:alert(1)"}),
+            json!({"img_src": "https://i0.hdslb.com.example.org/file.png"}),
+            json!({"img_src": "https://notbiliimg.com/file.png"}),
+            json!({"img_src": "https://user:password@i0.hdslb.com/file.png"}),
+        ];
+        pictures.extend((0..12).map(|i| {
+            json!({"img_src": format!("https://i0.hdslb.com/{i}.png"), "img_width": 4_294_967_296_u64, "img_height": null})
+        }));
+        let raw: RawReply =
+            from_value(json!({"rpid": 1, "member": {}, "content": {"pictures": pictures}}))
+                .unwrap();
+        let item = comment_from_raw(raw);
+        assert_eq!(item.pictures.len(), 9);
+        for (i, picture) in item.pictures.iter().enumerate() {
+            assert_eq!(picture.url, format!("https://i0.hdslb.com/{i}.png"));
+            assert_eq!((picture.width, picture.height), (0, 0));
+        }
+    }
+
+    #[test]
+    fn comments_without_pictures_serialize_an_empty_array() {
+        for content in [
+            json!({}),
+            json!({"pictures": null}),
+            json!({"pictures": []}),
+        ] {
+            let raw = from_value(json!({"rpid": 1, "member": {}, "content": content})).unwrap();
+            assert_eq!(
+                to_value(comment_from_raw(raw)).unwrap()["pictures"],
+                json!([])
+            );
+        }
+    }
+
     #[test]
     fn comment_page_includes_pinned_replies_once_and_keeps_server_pagination() {
         use super::{ReplyData, comment_page_from_data};

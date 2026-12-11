@@ -1,7 +1,7 @@
 //! One transactional entry point for fresh, account and guest databases.
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-const VERSION: i64 = 17;
+const VERSION: i64 = 20;
 
 pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
     let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -157,12 +157,130 @@ pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
             "INSERT OR IGNORE INTO schema_migrations(version) VALUES(17); PRAGMA user_version=17;",
         )?;
     }
+    if version < 18 {
+        c.execute_batch(include_str!(
+            "../../migrations/0018_song_recognition_cache.sql"
+        ))?;
+        c.execute_batch(
+            "INSERT OR IGNORE INTO schema_migrations(version) VALUES(18); PRAGMA user_version=18;",
+        )?;
+    }
+    if newest < 19 && version < 19 {
+        let has_source: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('metadata_overrides') WHERE name='source')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_source {
+            c.execute_batch(include_str!(
+                "../../migrations/0019_metadata_override_source.sql"
+            ))?;
+        }
+        c.execute_batch(
+            "INSERT OR IGNORE INTO schema_migrations(version) VALUES(19); PRAGMA user_version=19;",
+        )?;
+    } else if version < 19 {
+        c.execute_batch("PRAGMA user_version=19;")?;
+    }
+    if newest < 20 && version < 20 {
+        let has_source: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('lyrics') WHERE name='bias_source')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_source {
+            c.execute_batch(include_str!("../../migrations/0020_lyrics_bias_source.sql"))?;
+        }
+        c.execute_batch(
+            "INSERT OR IGNORE INTO schema_migrations(version) VALUES(20); PRAGMA user_version=20;",
+        )?;
+    } else if version < 20 {
+        c.execute_batch("PRAGMA user_version=20;")?;
+    }
     tx.commit()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lyric_bias_source_upgrade_backfills_only_nonzero_offsets() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch(
+            "ALTER TABLE lyrics DROP COLUMN bias_source;
+             ALTER TABLE sync_lyric_archive DROP COLUMN bias_source;
+             DELETE FROM schema_migrations WHERE version=20;
+             PRAGMA user_version=19;
+             INSERT INTO source_items(id,provider,bvid,cid) VALUES('a','bilibili','BV1',1),('b','bilibili','BV1',2);
+             INSERT INTO tracks(id,source_item_id,title) VALUES('a','a','A'),('b','b','B');
+             INSERT INTO lyrics(track_id,provider,raw_text,parsed_json,bias_ms) VALUES('a','qq','','[]',0),('b','qq','','[]',-250);
+             INSERT INTO sync_lyric_archive(track_id,provider,raw_text,parsed_json,bias_ms,selected_manually,updated_at)
+             SELECT track_id,provider,raw_text,parsed_json,bias_ms,selected_manually,updated_at FROM lyrics;",
+        ).unwrap();
+        migrate(&c).unwrap();
+        for table in ["lyrics", "sync_lyric_archive"] {
+            let mut query = c
+                .prepare(&format!(
+                    "SELECT bias_ms,bias_source FROM {table} ORDER BY track_id"
+                ))
+                .unwrap();
+            let rows = query
+                .query_map([], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(rows, vec![(0, "none".into()), (-250, "manual".into())]);
+        }
+        c.execute(
+            "UPDATE lyrics SET bias_source='auto' WHERE track_id='a'",
+            [],
+        )
+        .unwrap();
+        migrate(&c).unwrap();
+        assert_eq!(
+            c.query_row(
+                "SELECT bias_source FROM lyrics WHERE track_id='a'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            "auto"
+        );
+        assert!(
+            c.execute("UPDATE lyrics SET bias_source='other'", [])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn metadata_override_source_upgrade_defaults_existing_rows_to_legacy() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch(
+            "ALTER TABLE metadata_overrides DROP COLUMN source;
+             DELETE FROM schema_migrations WHERE version>=19;
+             PRAGMA user_version=18;
+             INSERT INTO source_items(id,provider,bvid,cid) VALUES('track','bilibili','BV1',1);
+             INSERT INTO tracks(id,source_item_id,title) VALUES('track','track','原始标题');
+             INSERT INTO metadata_overrides(track_id,title) VALUES('track','原有名称');",
+        )
+        .unwrap();
+        migrate(&c).unwrap();
+        migrate(&c).unwrap();
+        assert_eq!(
+            c.query_row("SELECT title,source FROM metadata_overrides", [], |r| Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+            )))
+            .unwrap(),
+            ("原有名称".into(), "legacy".into())
+        );
+    }
+
     #[test]
     fn offline_subtitles_upgrade_from_v13_and_reopen_idempotently() {
         let c = Connection::open_in_memory().unwrap();

@@ -16,6 +16,17 @@
   --lyric-active: var(--ink);
   --lyric-unsung: var(--muted);
 }
+/* Categories retain distinct hues even when plugin accents and status colors overlap. */
+:root[data-extension-theme] .listening-preferences {
+  --pref-artists: #b4beff;
+  --pref-uploaders: #6adab2;
+  --pref-themes: #f2ba6c;
+}
+:root[data-extension-theme][data-theme="light"] .listening-preferences {
+  --pref-artists: #404ab0;
+  --pref-uploaders: #0b6b50;
+  --pref-themes: #8c4e0e;
+}
 :root[data-extension-theme] .lyrics-backdrop {
   --wash-cyan: transparent;
   --wash-blue: transparent;

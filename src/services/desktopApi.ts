@@ -1,3 +1,4 @@
+import type {LoudnessMode} from './loudness'
 import type {DiagnosticSource} from './diagnostics'
 import {withTrackTitle} from '../domain/sourceTitle'
 import {sourceTrack} from '../domain/importedPresentation'
@@ -10,7 +11,7 @@ import type {DownloadOptions, DownloadOutcome, DownloadRecord} from '../domain/d
 export type {DownloadRecord} from '../domain/downloads'
 import type {StoredTrack, MetadataPatch, Playlist, CatalogSource, CatalogCandidate} from '../domain/library'
 export type {StoredTrack, MetadataPatch, Playlist, CatalogSource, CatalogCandidate} from '../domain/library'
-import type {LyricLine, LyricCandidate, LyricSearchResult, StoredLyrics} from '../domain/lyrics'
+import type {LyricLine, LyricCandidate, LyricSearchResult, LyricBiasSource, StoredLyrics} from '../domain/lyrics'
 import {LyricBiasConflict} from '../domain/lyrics'
 export type {LyricWord, LyricLine, LyricCandidate, LyricSearchResult, StoredLyrics} from '../domain/lyrics'
 import type {BiliSearchPage, BiliVideoDescription, CreatorVideoOrder, PlaybackSource, VideoSource, DanmakuItem, FavoriteFolder, FavoritePage, LinkedFolder} from '../domain/bilibili'
@@ -24,12 +25,56 @@ import type {Track} from '../domain/track'
 import {attachSupplementalLyrics, candidateLines} from '../domain/lrc'
 import {rankCatalogCandidates, rankLyricCandidates} from './musicMatchRanking'
 import {lookupSongs} from './songLookup'
+import {songTextIdentity} from '../domain/songIdentity'
+export {recognizeTitleOnServer} from './musicLexicon'
 
 export type DesktopCommandError = {code: string; message: string; retryable: boolean}
 export const FAVORITES_PLAYLIST_ID = 'system:favorites'
 export const FAVORITES_PLAYLIST: Playlist = {id: FAVORITES_PLAYLIST_ID, name: '我喜欢', description: '点击红心收藏的歌曲 · 默认歌单', trackCount: 0, isSystem: true}
 
 export const inDesktopShell = isTauri()
+
+type UploaderAffinity = {uploaderId: number; uploaderName: string; musicPlays: number}
+const EMPTY_UPLOADER_AFFINITIES: ReadonlyMap<string, number> = new Map()
+const UPLOADER_AFFINITIES_TTL_MS = 30_000
+let uploaderAffinityCache: {session: string; epoch: number; expires: number; request: Promise<ReadonlyMap<string, number>>} | undefined
+
+export async function loadRecognitionUploaderAffinities(): Promise<ReadonlyMap<string, number>> {
+  if (!inDesktopShell) return EMPTY_UPLOADER_AFFINITIES
+  const epoch = accountEpoch()
+  try {
+    const session = await invoke<string>('account_session')
+    if (!session || epoch !== accountEpoch()) return EMPTY_UPLOADER_AFFINITIES
+    let entry = uploaderAffinityCache
+    if (!entry || entry.epoch !== epoch || entry.session !== session || entry.expires <= Date.now()) {
+      const pending = {
+        session,
+        epoch,
+        expires: Infinity,
+        request: invoke<UploaderAffinity[]>('plugin:song-recognition|recognition_uploader_affinities', {expectedSession: session})
+          .then(rows => {
+            const affinities = new Map<string, number>()
+            for (const {uploaderId, uploaderName, musicPlays} of rows) {
+              if (!Number.isFinite(musicPlays) || musicPlays <= 0) continue
+              if (uploaderId > 0) affinities.set(`id:${uploaderId}`, musicPlays)
+              const name = songTextIdentity(uploaderName)
+              if (name) affinities.set(`name:${name}`, Math.max(affinities.get(`name:${name}`) ?? 0, musicPlays))
+            }
+            return affinities
+          })
+          .finally(() => {
+            pending.expires = Date.now() + UPLOADER_AFFINITIES_TTL_MS
+          })
+      }
+      uploaderAffinityCache = entry = pending
+    }
+    const affinities = await entry.request
+    return entry === uploaderAffinityCache && epoch === accountEpoch() ? affinities : EMPTY_UPLOADER_AFFINITIES
+  } catch {
+    return EMPTY_UPLOADER_AFFINITIES
+  }
+}
+
 const scopedCommands = new Set(
   'library_save_track library_update_metadata library_toggle_favorite library_history_presence library_remove_history lyrics_save lyrics_clear lyrics_save_with_metadata lyric_match_version lyrics_set_bias playlist_create playlist_add_track playlist_add_tracks playlist_remove_track playlist_remove_tracks playlist_delete playlist_rename playlist_reorder playlist_replace_video bili_linked_create bili_linked_folder bili_linked_refresh bili_linked_change bili_linked_remove_selected bili_linked_unlink search_history_clear download_remove_many download_track download_pause download_cancel mobile_export_download'.split(
     ' '
@@ -78,8 +123,10 @@ export async function getSearchSuggestions(keyword: string): Promise<string[]> {
 
 export const getPlaybackSource = (bvid: string, cid: number) => invoke<PlaybackSource>('bili_playback_source', {bvid, cid})
 export const getTrackPlaybackUrl = (track: Track, refresh = false, preferOnline = false) => invoke<string>('track_playback_url', {trackId: track.id, refresh, preferOnline})
-export const getTrackPlaybackPlan = (track: Track, refresh = false, preferOnline = false, offlineOnly = false) =>
-  invoke<{url: string; upgradeUrl?: string; loudnessGainDb?: number; source?: DiagnosticSource; requestedQuality?: number; actualQuality?: number; codec?: string}>('track_playback_plan', {trackId: track.id, refresh, preferOnline, ...(offlineOnly ? {offlineOnly} : {})})
+type PlaybackLoudness = {mode: LoudnessMode; revision: number}
+export const configureLoudnessMode = (mode: LoudnessMode, trackId: string | undefined, revision: number) => invoke<{gainDb: number}>('playback_configure_loudness', {mode, trackId, revision})
+export const getTrackPlaybackPlan = (track: Track, refresh = false, preferOnline = false, offlineOnly = false, loudness?: PlaybackLoudness) =>
+  invoke<{url: string; upgradeUrl?: string; loudnessGainDb?: number; source?: DiagnosticSource; requestedQuality?: number; actualQuality?: number; codec?: string}>('track_playback_plan', {trackId: track.id, refresh, preferOnline, ...(offlineOnly ? {offlineOnly} : {}), loudness})
 export async function saveLibraryTrack(track: Track): Promise<Track> {
   if (!inDesktopShell) return track
   if (track.recommendationBinding) {
@@ -169,11 +216,11 @@ export async function updateStoredMetadata(trackId: string, patch: MetadataPatch
   return fromStoredTrack(await write<StoredTrack>('library_update_metadata', {trackId, patch}))
 }
 
-export async function searchLyrics(title: string, artist?: string, forceRefresh = false, source?: {uploaderName?: string}): Promise<LyricSearchResult> {
+export async function searchLyrics(title: string, artist?: string, forceRefresh = false, source?: {uploaderName?: string}, recognition?: {durationSeconds?: number; signal?: AbortSignal; resolvedQuery?: boolean}): Promise<LyricSearchResult> {
   if (!inDesktopShell) return {candidates: []}
   const epoch = accountEpoch()
   const result = await lookupSongs(
-    {title, artist, source},
+    {title, artist, source, ...recognition},
     async query => {
       const found = await invoke<LyricSearchResult>('lyrics_search', {...query, forceRefresh})
       return {items: found.candidates, warning: found.warning}
@@ -181,7 +228,7 @@ export async function searchLyrics(title: string, artist?: string, forceRefresh 
     item => `${item.provider}:${item.id}`,
     () => epoch === accountEpoch()
   )
-  return {warning: result.warning, candidates: rankLyricCandidates(result.items, title, artist, 0, result.queries)}
+  return {warning: result.warning, candidates: rankLyricCandidates(result.items, title, artist, recognition?.durationSeconds, result.queries, result.verifiedQuery), ...(result.verifiedQuery && {verifiedQuery: result.verifiedQuery})}
 }
 
 const lyricSupplements = new Map<string, Promise<LyricCandidate | null>>()
@@ -293,9 +340,9 @@ export async function saveLyricsWithMetadata(trackId: string, candidate: LyricCa
   return {stored, track: fromStoredTrack(track)}
 }
 
-export async function setStoredLyricsBias(trackId: string, biasMs: number, expected: StoredLyrics): Promise<StoredLyrics> {
+export async function setStoredLyricsBias(trackId: string, biasMs: number, expected: StoredLyrics, biasSource?: LyricBiasSource): Promise<StoredLyrics> {
   type Result = {status: 'saved'; lyrics: StoredLyrics} | {status: 'conflict'; lyrics: StoredLyrics | null}
-  const result = await scopedInvoke<Result>('lyrics_set_bias', {trackId, biasMs, expected})
+  const result = await scopedInvoke<Result>('lyrics_set_bias', {trackId, biasMs, expected, biasSource})
   if (result.status === 'conflict') {
     throw new LyricBiasConflict(result.lyrics?.provider === 'bilibili' ? null : result.lyrics)
   }
@@ -330,18 +377,18 @@ export async function replacePlaylistVideo(playlistId: string, previous: string,
 }
 export const deletePlaylist = (playlistId: string) => write<void>('playlist_delete', {playlistId})
 export const renamePlaylist = (playlistId: string, name: string) => write<void>('playlist_rename', {playlistId, name})
-export async function searchMetadataCatalog(title: string, artist: string, source: CatalogSource = 'auto', context?: {uploaderName?: string}): Promise<CatalogCandidate[]> {
+export async function searchMetadataCatalog(title: string, artist: string, source: CatalogSource = 'auto', context?: {uploaderName?: string}, durationSeconds?: number): Promise<CatalogCandidate[]> {
   if (!inDesktopShell) return []
   const epoch = accountEpoch()
   const result = await lookupSongs(
-    {title, artist, source: context},
+    {title, artist, source: context, durationSeconds},
     async query => ({
       items: await invoke<CatalogCandidate[]>('metadata_catalog_search', {...query, source})
     }),
     item => `${item.source}:${item.trackId}`,
     () => epoch === accountEpoch()
   )
-  return rankCatalogCandidates(result.items, title, artist, result.queries)
+  return rankCatalogCandidates(result.items, title, artist, result.queries, result.verifiedQuery)
 }
 export async function listDownloads(): Promise<DownloadRecord[]> {
   if (!inDesktopShell) return []

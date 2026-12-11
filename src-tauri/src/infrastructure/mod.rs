@@ -7,6 +7,7 @@ mod legacy_avc;
 pub(crate) mod lyric_sidecar;
 pub mod media_proxy;
 pub mod migrations;
+pub mod music_lexicon;
 pub(crate) mod offline_media;
 pub(crate) mod offline_subtitles;
 pub mod playback_cache;

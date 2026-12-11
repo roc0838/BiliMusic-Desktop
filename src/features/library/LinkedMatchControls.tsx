@@ -1,38 +1,65 @@
-import {FloatingListAction} from '../../shared/FloatingListActions'
+import {FloatingListAction, FloatingListActionStatus} from '../../shared/FloatingListActions'
 import {useEffect, useState} from 'react'
 import {LoaderCircle, Pause, Play, Sparkles} from '../../shared/icons'
 import {useQueryClient} from '@tanstack/react-query'
 import type {Track} from '../../domain/track'
 import {accountEpoch} from '../../services/accountScope'
 import {biliPauseMessage, openBiliVerification, type BiliPause} from '../../services/biliRequestStatus'
-import {cancelLinkedMatch, loadLinkedMatch, pauseLinkedMatch, runLinkedMatch, useLinkedMatchJobs} from '../../services/linkedBatchMatching'
+import {cancelLinkedMatch, linkedMatchPreflight, loadLinkedMatch, pauseLinkedMatch, runLinkedMatch, useLinkedMatchJobs} from '../../services/linkedBatchMatching'
 import {commandErrorMessage} from '../../services/userErrors'
 import {useOfflinePlayback} from '../player/offlinePlayback'
 import {linkedMatchCallbacks} from './linkedMatchCallbacks'
+import {useLegacyMatchConfirmation} from './LegacyMatchConfirmation'
 
 export function useLinkedMatchControls(folderId: number) {
   const client = useQueryClient()
   const status = useLinkedMatchJobs(state => state[folderId])
   const offline = useOfflinePlayback(state => state.offline)
   const epoch = accountEpoch()
-  const callbacks = linkedMatchCallbacks(client)
+  const legacy = useLegacyMatchConfirmation()
+  const [feedback, setFeedback] = useState<{epoch: number; error: string}>()
+  const canStart = !legacy.pending && !offline && !status?.working && status?.job?.state !== 'paused' && status?.job?.state !== 'running'
   return {
-    status,
-    offline,
-    epoch,
-    canStart: !offline && !status?.working && status?.job?.state !== 'paused' && status?.job?.state !== 'running',
-    start: (tracks: Track[], partsOnly = false) => runLinkedMatch(folderId, callbacks, {tracks, partsOnly}),
-    resume: () => runLinkedMatch(folderId, callbacks)
+    canStart,
+    dialog: legacy.dialog,
+    cancel: legacy.cancel,
+    error: feedback?.epoch === epoch ? feedback.error : '',
+    start: async (tracks: Track[], partsOnly = false, selectedParts?: Track[]) => {
+      if (!canStart || !tracks.length) return
+      setFeedback(undefined)
+      const selection = {tracks, partsOnly, selectedParts}
+      try {
+        const overwriteLegacy = await legacy.confirm(current => linkedMatchPreflight(selection, current))
+        if (overwriteLegacy !== undefined && epoch === accountEpoch()) {
+          await runLinkedMatch(folderId, linkedMatchCallbacks(client), selection, overwriteLegacy)
+        }
+      } catch (error) {
+        if (epoch === accountEpoch()) setFeedback({epoch, error: commandErrorMessage(error)})
+      }
+    }
   }
 }
 
 export function LinkedMatchButton({folderId, tracks}: {readonly folderId: number; readonly tracks: Track[]}) {
   const matching = useLinkedMatchControls(folderId)
-  return <FloatingListAction label="自动匹配" short="匹配" icon={<Sparkles />} disabled={!tracks.length || !matching.canStart} onClick={() => void matching.start(tracks, true)} title="同时匹配歌曲信息与歌词" />
+  return (
+    <>
+      <FloatingListAction label="自动匹配" short="匹配" icon={<Sparkles />} disabled={!tracks.length || !matching.canStart} onClick={() => void matching.start(tracks, true)} title="同时匹配歌曲信息与歌词" />
+      {matching.error && (
+        <FloatingListActionStatus>
+          <span role="alert">{matching.error}</span>
+        </FloatingListActionStatus>
+      )}
+      {matching.dialog}
+    </>
+  )
 }
 
 export function LinkedMatchStatus({folderId, large = false, refreshPause}: {readonly folderId: number; readonly large?: boolean; readonly refreshPause?: BiliPause}) {
-  const {status, offline, epoch, resume} = useLinkedMatchControls(folderId)
+  const client = useQueryClient()
+  const status = useLinkedMatchJobs(state => state[folderId])
+  const offline = useOfflinePlayback(state => state.offline)
+  const epoch = accountEpoch()
   const [openerError, setOpenerError] = useState('')
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -105,7 +132,7 @@ export function LinkedMatchStatus({folderId, large = false, refreshPause}: {read
             disabled={Boolean(status.working || offline || wait)}
             onClick={() => {
               setOpenerError('')
-              void resume()
+              void runLinkedMatch(folderId, linkedMatchCallbacks(client))
             }}
           >
             <Play size={16} />

@@ -350,7 +350,10 @@ export function LibraryView({
               const unavailable = offlineUnavailable(track, offline)
               const entry = imported.byTrack.get(track.id)
               const originalSong = track.titleOverridden ? undefined : entry?.song
-              const rowActions = editable ? {replaceVideo: () => (entry ? setReplacement(entry) : setReplaceTrack(track))} : undefined
+              const rowActions = {
+                startSelection: () => selection.enterWith(track.id),
+                replaceVideo: editable ? () => (entry ? setReplacement(entry) : setReplaceTrack(track)) : undefined
+              }
               return (
                 <article
                   className={selection.selecting ? 'library-track selecting' : 'library-track playing-row'}

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {createElement} from 'react'
 import test, {after, afterEach, before} from 'node:test'
 import {installDom, removeDom} from './helpers/jsdom.mjs'
+import {create} from 'zustand'
 import {loadComponent} from './helpers/component-bundle.mjs'
 
 let dom
@@ -9,6 +10,11 @@ let testing
 let TextSizeSettings
 let SettingsDisclosure
 let PluginAppearanceDisclosure
+let ThemeSettings
+let LoudnessSettings
+let followsSystem
+const useThemeStore = create(set => ({preference: 'dark', setTheme: preference => set({preference})}))
+const useLoudnessSettings = create(() => ({mode: 'off'}))
 
 before(async () => {
   dom = installDom()
@@ -16,6 +22,13 @@ before(async () => {
   ;({TextSizeSettings} = await loadComponent('src/features/settings/TextSizeSettings.tsx'))
   ;({SettingsDisclosure} = await loadComponent('src/features/settings/SettingsDisclosure.tsx'))
   ;({PluginAppearanceDisclosure} = await loadComponent('src/features/settings/PluginAppearanceDisclosure.tsx'))
+  ;({ThemeSettings} = await loadComponent('src/features/settings/ThemeSettings.tsx', {
+    '../../services/theme': {useThemeStore, systemThemeSupported: () => followsSystem}
+  }))
+  ;({LoudnessSettings} = await loadComponent('src/features/settings/LoudnessSettings.tsx', {
+    '../../services/loudness': {useLoudnessSettings, setLoudnessMode: mode => useLoudnessSettings.setState({mode})},
+    '../player/playerStore': {applyLoudnessSetting: async () => {}}
+  }))
 })
 
 after(() => {
@@ -61,6 +74,7 @@ test('文字大小摘要在收起时展示当前百分比，展开后可以调�
 
   toggleDisclosure(container, true)
   const slider = getByRole('slider')
+  assert.ok(slider.classList.contains('settings-range-slider'))
   assert.equal(slider.getAttribute('aria-valuetext'), '100%')
   testing.fireEvent.change(slider, {target: {value: '120'}})
   assert.equal(document.documentElement.style.getPropertyValue('--text-scale'), '1.2')
@@ -102,4 +116,45 @@ test('插件主题与文字大小共用同一行结构，展开前不渲染选�
   assert.equal(option.getAttribute('aria-pressed'), 'false')
   testing.fireEvent.click(option)
   assert.deepEqual(changes, ['night'])
+})
+
+test('主题展开后显示平台支持的模式，切换时更新摘要和说明', () => {
+  for (const large of [false, true]) {
+    for (const supported of [false, true]) {
+      followsSystem = supported
+      useThemeStore.setState({preference: 'dark'})
+      const view = testing.render(createElement(ThemeSettings, {large}))
+      assert.ok(view.getByText('当前 深色'))
+      assert.equal(view.queryByRole('group', {name: '主题外观'}), null)
+      const details = toggleDisclosure(view.container, true)
+      assert.equal(details.querySelector('summary').getAttribute('data-focus'), large ? 'settings-theme-disclosure' : null)
+      const group = testing.within(view.getByRole('group', {name: '主题外观'}))
+      assert.deepEqual(
+        group.getAllByRole('button').map(button => button.textContent),
+        supported ? ['深色', '浅色', '跟随系统'] : ['深色', '浅色']
+      )
+      testing.fireEvent.click(group.getByRole('button', {name: '浅色'}))
+      assert.ok(view.getByText('当前 浅色'))
+      assert.ok(view.getByText('浅色外观，日间阅读更通透'))
+      assert.equal(group.getByRole('button', {name: '浅色'}).getAttribute('aria-pressed'), 'true')
+      view.unmount()
+    }
+  }
+})
+
+test('响度均衡展开后保留模式顺序，切换时更新摘要和说明', async () => {
+  const view = testing.render(createElement(LoudnessSettings, {large: true}))
+  assert.ok(view.getByText('当前 关闭'))
+  assert.equal(view.queryByRole('group', {name: '响度均衡模式'}), null)
+  const details = toggleDisclosure(view.container, true)
+  assert.equal(details.querySelector('summary').getAttribute('data-focus'), 'loudness-disclosure')
+  const group = testing.within(view.getByRole('group', {name: '响度均衡模式'}))
+  assert.deepEqual(
+    group.getAllByRole('button').map(button => button.textContent),
+    ['关闭', '标准', '动态']
+  )
+  await testing.act(async () => testing.fireEvent.click(group.getByRole('button', {name: '动态'})))
+  assert.ok(view.getByText('当前 动态'))
+  assert.ok(view.getByText('随近期播放轨迹自适应过渡，保留更自然响度'))
+  assert.equal(group.getByRole('button', {name: '动态'}).getAttribute('aria-pressed'), 'true')
 })

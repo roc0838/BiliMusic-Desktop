@@ -20,6 +20,7 @@
 *.wav binary
 *.flac binary
 *.zip binary
+*.gz binary
 *.jar binary
 *.aar binary
 *.so binary

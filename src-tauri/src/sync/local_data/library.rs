@@ -1,6 +1,6 @@
 use super::{ImportMode, files::Counts};
 use crate::{
-    infrastructure::repositories::{imported_entries, list_preferences},
+    infrastructure::repositories::{imported_entries, list_preferences, lyrics::LyricBiasSource},
     sync::{chapters, favorite_order, model, statistics, visibility},
 };
 use rusqlite::{Connection, params, params_from_iter, types::ValueRef};
@@ -30,7 +30,7 @@ const TRACKS: &str = "SELECT t.id FROM tracks t JOIN source_items s ON s.id=t.so
       OR EXISTS(SELECT 1 FROM playlist_items p WHERE p.track_id=t.id)
       OR EXISTS(SELECT 1 FROM play_history h WHERE h.track_id=t.id)
       OR EXISTS(SELECT 1 FROM metadata_overrides m WHERE m.track_id=t.id)
-      OR EXISTS(SELECT 1 FROM lyrics l WHERE l.track_id=t.id AND (l.selected_manually<>0 OR l.bias_ms<>0)))";
+      OR EXISTS(SELECT 1 FROM lyrics l WHERE l.track_id=t.id AND (l.selected_manually<>0 OR l.bias_source<>'none' OR l.bias_ms<>0)))";
 
 const TABLES: &[Table] = &[
     Table {
@@ -131,10 +131,10 @@ const TABLES: &[Table] = &[
     },
     Table {
         name: "lyrics",
-        columns: "track_id,provider,provider_lyric_id,bias_ms,selected_manually",
-        types: "ttTii",
+        columns: "track_id,provider,provider_lyric_id,bias_ms,selected_manually,bias_source",
+        types: "ttTiit",
         keys: 1,
-        filter: "WHERE track_id IN backup_tracks AND (selected_manually<>0 OR bias_ms<>0)",
+        filter: "WHERE track_id IN backup_tracks AND (selected_manually<>0 OR bias_source<>'none' OR bias_ms<>0)",
         order: "track_id",
     },
     Table {
@@ -331,6 +331,7 @@ fn valid_row(table: &Table, row: &Row) -> bool {
                     text(&row[1]),
                     "lrclib" | "netease" | "qq" | "local" | "bilibili"
                 ) && row[4].as_i64().is_some_and(|n| n == 0 || n == 1)
+                    && LyricBiasSource::parse(text(&row[5])).is_some()
             }
             "list_preferences" => {
                 (row[1].is_null() || list_preferences::valid_rank(text(&row[1])))
@@ -341,6 +342,16 @@ fn valid_row(table: &Table, row: &Row) -> bool {
 }
 
 impl Library {
+    pub fn infer_legacy_lyric_bias_sources(&mut self) {
+        for row in self.tables.get_mut("lyrics").into_iter().flatten() {
+            if row.len() == 5
+                && let Some(bias_ms) = row[3].as_i64()
+            {
+                row.push(LyricBiasSource::from_legacy(bias_ms).as_str().into());
+            }
+        }
+    }
+
     pub fn counts(&self) -> Counts {
         Counts {
             playlists: self.tables["playlists"].len(),
@@ -455,8 +466,8 @@ fn apply_rows(
             raw_text=CASE WHEN lyrics.provider=excluded.provider AND lyrics.provider_lyric_id IS excluded.provider_lyric_id THEN lyrics.raw_text ELSE '' END,
             parsed_json=CASE WHEN lyrics.provider=excluded.provider AND lyrics.provider_lyric_id IS excluded.provider_lyric_id THEN lyrics.parsed_json ELSE '[]' END,
             provider=excluded.provider,provider_lyric_id=excluded.provider_lyric_id,
-            bias_ms=excluded.bias_ms,selected_manually=excluded.selected_manually
-            WHERE {}", table.columns, if mode==ImportMode::Merge { "lyrics.selected_manually=0 AND lyrics.bias_ms=0" } else { "1" }),
+            bias_ms=excluded.bias_ms,selected_manually=excluded.selected_manually,bias_source=excluded.bias_source
+            WHERE {}", table.columns, if mode==ImportMode::Merge { "lyrics.selected_manually=0 AND lyrics.bias_source='none' AND lyrics.bias_ms=0" } else { "1" }),
         "linked_bili_folders" => "INSERT INTO linked_bili_folders(folder_id,name,owner_uid,videos_json,refreshed_at)
             VALUES(?1,?2,?3,'[]',0) ON CONFLICT(folder_id) DO NOTHING".into(),
         "playlist_items" if mode == ImportMode::Merge => "INSERT INTO playlist_items(playlist_id,track_id,position,created_at)
@@ -495,7 +506,7 @@ pub fn apply(
             "DELETE FROM imported_entry_owned; DELETE FROM imported_entry_mirror_intents;
             DELETE FROM playlist_items; DELETE FROM playlists; DELETE FROM favorites;
             DELETE FROM metadata_overrides; DELETE FROM play_history;
-            DELETE FROM lyrics WHERE selected_manually<>0 OR bias_ms<>0;
+            DELETE FROM lyrics WHERE selected_manually<>0 OR bias_source<>'none' OR bias_ms<>0;
             DELETE FROM collections; DELETE FROM collection_folders; DELETE FROM creator_notes;
             DELETE FROM collection_progress; DELETE FROM list_preferences;
             DELETE FROM sync_info WHERE key LIKE 'local-sort:%';",

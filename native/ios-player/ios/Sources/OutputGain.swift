@@ -15,8 +15,14 @@ struct OutputGain {
         return true
     }
 
-    mutating func plan(_ decibels: Double) {
+    @discardableResult
+    mutating func plan(_ decibels: Double, version: Double? = nil) -> Bool {
+        if let version {
+            guard version.isFinite, version >= revision else { return false }
+            revision = version
+        }
         gainDb = decibels.isFinite ? min(6, max(-80, decibels)) : 0
+        return true
     }
 
     func current(_ now: Double) -> Double {

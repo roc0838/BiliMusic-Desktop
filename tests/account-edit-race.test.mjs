@@ -39,6 +39,7 @@ const scope = {
   offlineUnavailable() {
     return false
   },
+  useTrackAutoMatch: () => ({matching: new Set()}),
   useQueryClient() {
     return {invalidateQueries: async () => {}}
   },
@@ -57,7 +58,7 @@ const scope = {
   window: new EventTarget(),
   document: new EventTarget()
 }
-const icons = ['Download', 'FileText', 'FolderPlus', 'ListMusic', 'ListVideo', 'MoreHorizontal', 'Pencil', 'Play', 'Trash2']
+const icons = ['Download', 'FileText', 'FolderPlus', 'ListMusic', 'ListVideo', 'MoreHorizontal', 'Pencil', 'Play', 'Sparkles', 'Trash2']
 const components = ['DownloadDialogHost', 'MetadataDialog', 'PlaylistPicker', 'ExtensionCommands']
 for (const key of [...icons, ...components]) scope[key] = key
 scope.document.body = {}

@@ -9,6 +9,7 @@ const creators = 'creator-progress'
 const creatorGroups = 'creator-groups'
 const oldCreators = 'creators'
 const wideBiasHeader = 'x-bilimusic-lyric-bias'
+const biasSourceHeader = 'x-bilimusic-lyric-bias-source'
 const legacyBias = bias => Math.max(-30000, Math.min(30000, bias))
 const acceptedFormats = [checkpoints, trackCheckpoints, oldCreators, creators, creatorGroups]
 const bearerToken = /^Bearer ([\w-]{43})$/
@@ -18,25 +19,29 @@ const SYNC_LIMIT = 120
 const AUTH_WINDOW = 3600000
 const SYNC_WINDOW = 60000
 
-function projectLyricBias(snapshot) {
+function projectLyricBias(snapshot, supportsWideBias, supportsBiasSource) {
   return {
     ...snapshot,
     records: Object.fromEntries(
       Object.entries(snapshot.records).map(([key, record]) => {
-        if (record.kind !== 'lyric' || record.fields.biasMs === legacyBias(record.fields.biasMs)) return [key, record]
-        return [key, {...record, fields: {...record.fields, biasMs: legacyBias(record.fields.biasMs)}}]
+        if (record.kind !== 'lyric') return [key, record]
+        const fields = {...record.fields}
+        if (!supportsWideBias) fields.biasMs = legacyBias(fields.biasMs)
+        if (!supportsBiasSource) delete fields.biasSource
+        return [key, {...record, fields}]
       })
     )
   }
 }
-function preserveLyricBias(snapshot, previous) {
+function preserveLyricBias(snapshot, previous, supportsWideBias, supportsBiasSource) {
   for (const [key, record] of Object.entries(previous.records)) {
     const update = snapshot.records[key]
     if (record.kind !== 'lyric' || update?.kind !== 'lyric') continue
     const before = record.fields,
       after = update.fields
-    if (after.biasMs === legacyBias(before.biasMs) && after.provider === before.provider && after.providerLyricId === before.providerLyricId && after.manual === before.manual) {
+    if (after.biasMs === (supportsWideBias ? before.biasMs : legacyBias(before.biasMs)) && after.provider === before.provider && after.providerLyricId === before.providerLyricId && after.manual === before.manual) {
       after.biasMs = before.biasMs
+      if (!supportsBiasSource && before.biasSource !== undefined && after.biasSource === undefined) after.biasSource = before.biasSource
     }
   }
 }
@@ -100,10 +105,10 @@ function preserveExtendedRecords(snapshot, previous, format) {
 function restoreFolderScopes(snapshot, previous) {
   for (const [key, record] of Object.entries(previous.records)) restoreFolderScope(snapshot.records, key, record)
 }
-function mergeExistingSnapshot(snapshot, previous, format, supportsWideBias) {
+function mergeExistingSnapshot(snapshot, previous, format, supportsWideBias, supportsBiasSource) {
   if (format === creators) restoreFolderScopes(snapshot, previous)
   else if (format !== creatorGroups) preserveExtendedRecords(snapshot, previous, format)
-  if (!supportsWideBias) preserveLyricBias(snapshot, previous)
+  if (!supportsWideBias || !supportsBiasSource) preserveLyricBias(snapshot, previous, supportsWideBias, supportsBiasSource)
 }
 const hash = s => createHash('sha256').update(s).digest('hex')
 export async function verifyBilibili(cookie) {
@@ -170,11 +175,13 @@ async function handleGetVault(req, res, store, uid) {
   const format = req.headers[formatHeader]
   const headers = acceptedFormats.includes(format) ? {[formatHeader]: format} : {}
   const supportsWideBias = req.headers[wideBiasHeader] === 'wide'
+  const supportsBiasSource = req.headers[biasSourceHeader] === '1'
   if (supportsWideBias) headers[wideBiasHeader] = 'wide'
+  if (supportsBiasSource) headers[biasSourceHeader] = '1'
   const vault = await store.read(uid)
   if (!vault?.snapshot) return sendJson(res, 404, {message: '尚无同步数据'}, headers)
   const view = projectedView(vault.snapshot, format)
-  sendJson(res, 200, supportsWideBias ? view : projectLyricBias(view), {...headers, ETag: `"${vault.revision}"`})
+  sendJson(res, 200, supportsWideBias && supportsBiasSource ? view : projectLyricBias(view, supportsWideBias, supportsBiasSource), {...headers, ETag: `"${vault.revision}"`})
 }
 async function handlePutVault(req, res, store, uid, tokenHash) {
   const snapshot = validateSnapshot(await readJson(req), uid)
@@ -185,10 +192,11 @@ async function handlePutVault(req, res, store, uid, tokenHash) {
   const expected = match?.replace(/^"|"$/g, '')
   const format = req.headers[formatHeader]
   const supportsWideBias = req.headers[wideBiasHeader] === 'wide'
-  if (expected && !create && (format !== creatorGroups || !supportsWideBias)) {
+  const supportsBiasSource = req.headers[biasSourceHeader] === '1'
+  if (expected && !create && (format !== creatorGroups || !supportsWideBias || !supportsBiasSource)) {
     const current = await store.read(uid)
     if (current?.revision !== expected) throw new ApiError(412, '云端已更新，请重新合并')
-    if (current.snapshot) mergeExistingSnapshot(snapshot, current.snapshot, format, supportsWideBias)
+    if (current.snapshot) mergeExistingSnapshot(snapshot, current.snapshot, format, supportsWideBias, supportsBiasSource)
     validateSnapshot(snapshot, uid)
   }
   const revision = await store.write(uid, expected, create, snapshot, tokenHash)

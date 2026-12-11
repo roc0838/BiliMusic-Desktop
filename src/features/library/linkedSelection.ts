@@ -4,7 +4,9 @@ import {toTrack} from '../../services/collectionTrack'
 import {biliRequestPause} from '../../services/biliRequestStatus'
 import type {Track} from '../../domain/track'
 
-export async function resolveLinkedSelection(selected: Track[], current: () => boolean) {
+export type ResolveSelectedTracks = (selected: Track[], current: () => boolean) => Promise<{tracks: Track[]; failed: number} | undefined>
+
+export const resolveSelectedTracks: ResolveSelectedTracks = async (selected, current) => {
   const tracks: Track[] = []
   let failed = 0
   const account = accountEpoch()
@@ -28,5 +30,5 @@ export async function resolveLinkedSelection(selected: Track[], current: () => b
       failed++
     }
   }
-  if (account === accountEpoch() && current()) return {tracks, failed}
+  if (account === accountEpoch() && current()) return {tracks: [...new Map(tracks.map(track => [track.id, track])).values()], failed}
 }

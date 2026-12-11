@@ -10,7 +10,8 @@ import {commandErrorMessage} from '../../services/desktopApi'
 import {useDownloadBatch} from '../downloads/downloadBatch'
 import {chooseDownload} from '../downloads/downloadRequest'
 import {downloadSelectionMessage, prepareDownloadSelection} from '../downloads/downloadSelection'
-import {usePlayerStore} from '../player/playerStore'
+import type {ResolveSelectedTracks} from './linkedSelection'
+import {playbackIntent, usePlayerStore} from '../player/playerStore'
 import {chooseTrackPlaylist} from './trackActionStore'
 
 export function useTrackSelection(tracks: Track[]) {
@@ -39,6 +40,10 @@ export function useTrackSelection(tracks: Track[]) {
       setIds(existing => new Set([...existing].filter(id => !tracks.some(track => track.id === id && exclude.has(track.source.bvid)))))
     },
     enter: () => setSelecting(true),
+    enterWith: (id: string) => {
+      setSelecting(true)
+      setIds(new Set([id]))
+    },
     all: () => setIds(selected.length === tracks.length ? new Set() : new Set(tracks.map(track => track.id)))
   }
 }
@@ -46,6 +51,11 @@ export function useTrackSelection(tracks: Track[]) {
 export function BatchTrackActions({
   selection,
   total,
+  allSelected,
+  selectionStatus,
+  toolbarClass = 'track-selection-controls',
+  resolveTracks,
+  allowNewTracks = false,
   onRemove,
   onDelete,
   onHide,
@@ -55,7 +65,12 @@ export function BatchTrackActions({
   linkedFolderId,
   onChoosePlaylist = chooseTrackPlaylist
 }: {
-  readonly selection: ReturnType<typeof useTrackSelection>
+  readonly selection: Pick<ReturnType<typeof useTrackSelection>, 'selected' | 'all' | 'exit'>
+  readonly allSelected?: boolean
+  readonly selectionStatus?: string
+  readonly toolbarClass?: string
+  readonly resolveTracks?: ResolveSelectedTracks
+  readonly allowNewTracks?: boolean
   readonly total: number
   readonly allowAutoMatch?: boolean
   readonly linkedFolderId?: number
@@ -78,16 +93,31 @@ export function BatchTrackActions({
       alive.current = false
     }
   }, [])
-  const download = async () => {
+  const apply = async (target: 'queue' | 'playlist' | 'download') => {
     const epoch = accountEpoch()
+    const intent = playbackIntent()
     const current = () => alive.current && accountEpoch() === epoch
     setRemoving(true)
     setMessage('')
     try {
-      const result = await prepareDownloadSelection(selected, downloadScope, current)
-      if (!result || !current()) return
-      chooseDownload(result.tracks)
-      setMessage(downloadSelectionMessage(result.failed, result.tracks.length))
+      const resolved = resolveTracks ? await resolveTracks(selected, current) : {tracks: selected, failed: 0}
+      if (!resolved || !current()) return
+      const {tracks, failed} = resolved
+      if (target === 'download') {
+        const result = await prepareDownloadSelection(tracks, downloadScope, current)
+        if (!result || !current()) return
+        chooseDownload(result.tracks)
+        setMessage(downloadSelectionMessage(failed + result.failed, result.tracks.length))
+        return
+      }
+      if (tracks.length) {
+        if (target === 'playlist') onChoosePlaylist(tracks)
+        else if (intent === playbackIntent()) {
+          usePlayerStore.getState().playNext(tracks)
+          setMessage(`已将 ${tracks.length} 首设为下一首播放`)
+        }
+      }
+      if (failed) setMessage(`${failed} 个视频未能读取可用分 P`)
     } catch (cause) {
       if (current()) setMessage(commandErrorMessage(cause))
     } finally {
@@ -96,46 +126,21 @@ export function BatchTrackActions({
   }
   return (
     <>
-      <div className="track-selection-controls" role="group" aria-label="曲目选择">
-        <button className="ui-btn ui-btn-ghost" onClick={all} disabled={removing}>
-          {total > 0 && selected.length === total ? '取消全选' : '全选'}
+      <div className={toolbarClass} role="group" aria-label="曲目选择">
+        <button className="ui-btn ui-btn-ghost" data-focus="batch-select-all" onClick={all} disabled={removing}>
+          {(allSelected ?? (total > 0 && selected.length === total)) ? '取消全选' : '全选'}
         </button>
-        <span role="status">已选 {selected.length} 首</span>
-        <button className="ui-btn ui-btn-ghost track-selection-done" onClick={exit} disabled={removing}>
+        <span role="status">{selectionStatus ?? `已选 ${selected.length} 首`}</span>
+        <button className="ui-btn ui-btn-ghost track-selection-done" data-focus="batch-selection-done" onClick={exit} disabled={removing}>
           完成
         </button>
       </div>
       {selected.length > 0 && (
         <FloatingListActions label="曲目批量操作" status={message}>
-          <FloatingListAction
-            label="下一首播放"
-            short="下一首"
-            icon={<ListPlus />}
-            disabled={removing}
-            onClick={() => {
-              usePlayerStore.getState().playNext(selected)
-              setMessage(`已将 ${selected.length} 首设为下一首播放`)
-            }}
-          />
-          <FloatingListAction
-            label="加入歌单"
-            short="加歌单"
-            icon={<FolderPlus />}
-            disabled={removing}
-            onClick={() => {
-              setRemoving(true)
-              try {
-                const scope = accountEpoch()
-                if (scope === accountEpoch()) onChoosePlaylist(selected)
-              } catch (cause) {
-                setMessage(commandErrorMessage(cause))
-              } finally {
-                setRemoving(false)
-              }
-            }}
-          />
-          {selected.some(track => track.source.provider === 'bilibili') && <FloatingListAction label="下载所选" short="下载" icon={<Download />} disabled={downloading || removing} onClick={() => void download()} />}
-          {linkedFolderId ? <LinkedMatchButton folderId={linkedFolderId} tracks={selected} /> : allowAutoMatch && <BatchMatchButton floating tracks={selected} onMatched={onMatched} />}
+          <FloatingListAction label="下一首播放" short="下一首" icon={<ListPlus />} disabled={removing} onClick={() => void apply('queue')} />
+          <FloatingListAction label="加入歌单" short="加歌单" icon={<FolderPlus />} disabled={removing} onClick={() => void apply('playlist')} />
+          {selected.some(track => track.source.provider === 'bilibili') && <FloatingListAction label="下载所选" short="下载" icon={<Download />} disabled={downloading || removing} onClick={() => void apply('download')} />}
+          {linkedFolderId ? <LinkedMatchButton folderId={linkedFolderId} tracks={selected} /> : allowAutoMatch && <BatchMatchButton floating tracks={selected} onMatched={onMatched} allowNewTracks={allowNewTracks} resolveTracks={resolveTracks} disabled={removing} />}
           {onHide && (
             <FloatingListAction
               label="隐藏所选"

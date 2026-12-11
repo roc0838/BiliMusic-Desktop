@@ -1,0 +1,6 @@
+{
+  "kind": "fixed",
+  "platforms": ["mac", "mac-intel", "windows", "windows-arm64", "linux-x64-deb", "linux-x64-appimage", "android", "android-large", "android-large-armv7", "ios", "ohos"],
+  "summary": "长篇 AI 字幕可流畅滚动和跳转。UP 主投稿、关联收藏夹和歌单可从行菜单直接多选，进入多选时会收起投稿的浏览选集。",
+  "detail": "歌词页和车机歌词模式按窗口渲染长时间轴，移动端原生歌词仅接收当前播放位置附近的字幕。反馈：22afbe83、1d74e476、d9c37496。"
+}

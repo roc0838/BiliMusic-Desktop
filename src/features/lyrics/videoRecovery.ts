@@ -33,10 +33,11 @@ export function createVideoRefreshScope() {
 export function createVideoRecovery(options: {refresh: () => Promise<boolean | void>; restart: () => void; busy: (value: boolean) => void; failed: (cause: unknown) => void}) {
   let disposed = false,
     automaticAttempts = 0
-  let pending: Promise<boolean> | undefined
+  let pending: Promise<boolean | undefined> | undefined
   return {
-    recover(manual = false): Promise<boolean> {
-      if (disposed) return Promise.resolve(false)
+    // A cancelled or superseded refresh has no outcome for the active view.
+    recover(manual = false): Promise<boolean | undefined> {
+      if (disposed) return Promise.resolve(undefined)
       if (pending) return pending
       if (manual) automaticAttempts = 0
       else if (automaticAttempts >= 2) return Promise.resolve(false)
@@ -45,12 +46,13 @@ export function createVideoRecovery(options: {refresh: () => Promise<boolean | v
       pending = Promise.resolve()
         .then(() => (disposed ? false : options.refresh()))
         .then(refreshed => {
-          if (disposed || refreshed === false) return false
+          if (disposed || refreshed === false) return undefined
           options.restart()
           return true
         })
         .catch(cause => {
-          if (!disposed) options.failed(cause)
+          if (disposed) return undefined
+          options.failed(cause)
           return false
         })
         .finally(() => {

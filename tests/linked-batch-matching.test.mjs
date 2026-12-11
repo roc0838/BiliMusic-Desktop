@@ -21,7 +21,7 @@ const {
           contents: {
             '@tauri-apps/api/core': 'export const invoke = (...args) => fixture.invoke(...args); export const isTauri = () => true',
             './accountScope': 'export const accountEpoch = () => fixture.epoch',
-            './batchMatching': 'export const matchBatchTrack = (...args) => fixture.match(...args); export const notifyBatchLyrics = async () => {}',
+            './batchMatching': 'export const matchBatchTrack = (...args) => fixture.match(...args); export const notifyBatchLyrics = async () => {}; export const batchMatchPreflight = (...args) => fixture.preflight(...args)',
             './desktopApi': 'export const getVideoParts = (...args) => fixture.detail(...args); export const toTrackInput = track => ({ id:track.id, bvid:track.source.bvid, cid:track.source.cid }); export const fromStoredTrack = input => input',
             './collectionTrack': 'export const toTrack = (detail, part) => ({ id: `bilibili:${detail.bvid}:${part.cid}`, source: { bvid:detail.bvid, cid:part.cid } })'
           }[path]
@@ -38,9 +38,11 @@ const callbacks = () => ({onMatched() {}, onChanged() {}})
 function setup() {
   const events = new EventTarget(),
     requests = [],
-    matches = []
+    matches = [],
+    legacyChoices = []
   let job,
     list = [],
+    exactByVideo = new Map(),
     parts,
     counter = 0,
     changes = 0
@@ -54,10 +56,12 @@ function setup() {
       if (bvid === selected[19].source.bvid && fixture.limited) throw expired
       return {bvid, parts: [{cid: 1}]}
     },
-    match: async (track, check, _allowNew, lease) => {
+    match: async (track, check, {allowNewTracks, overwriteLegacy, job: lease}) => {
       check()
       assert.equal(lease.session, fixture.session)
+      assert.equal(allowNewTracks, true)
       matches.push(track.id)
+      legacyChoices.push(overwriteLegacy)
       job.matched++
       advance()
       return {outcome: 'matched', track}
@@ -70,8 +74,9 @@ function setup() {
       if (command === 'linked_batch_match_start') {
         if (args.bvids) {
           list = args.bvids
-          parts = args.tracks
-          job = {done: 0, total: list.length, matched: 0, skipped: 0, failed: 0, protected: 0, unmatched: 0, conflicts: 0}
+          exactByVideo = new Map(list.map(bvid => [bvid, args.tracks?.filter(track => track.bvid === bvid)]))
+          parts = exactByVideo.get(list[0])?.length ? exactByVideo.get(list[0]) : undefined
+          job = {overwriteLegacy: args.overwriteLegacy, done: 0, total: list.length, matched: 0, skipped: 0, failed: 0, protected: 0, unmatched: 0, conflicts: 0}
         }
         job = {...job, runId: `run-${++counter}`, state: 'running', reason: undefined, retryAt: undefined}
         return snapshot()
@@ -107,8 +112,9 @@ function setup() {
       parts = parts.slice(1)
       return
     }
-    parts = undefined
     job.done++
+    const exact = exactByVideo.get(list[job.done])
+    parts = exact?.length ? exact : undefined
     if (job.done === job.total) job.state = 'completed'
   }
   function snapshot() {
@@ -121,13 +127,13 @@ function setup() {
     new Function('require', 'module', 'exports', 'window', 'fixture', bundle.text)(createRequire(import.meta.url), module, module.exports, events, fixture)
     return module.exports
   }
-  return {fixture, reopen, requests, matches, events, snapshot, changes: () => changes}
+  return {fixture, reopen, requests, matches, legacyChoices, events, snapshot, changes: () => changes}
 }
 
 test('a hold at item 20 preserves 19 results and reopening continues at item 20', async () => {
   const h = setup(),
     first = h.reopen()
-  await first.runLinkedMatch(folderId, callbacks(), {tracks: selected})
+  await first.runLinkedMatch(folderId, callbacks(), {tracks: selected}, true)
   const stopped = first.useLinkedMatchJobs.getState()[folderId].job
   assert.deepEqual([stopped.state, stopped.reason, stopped.done, stopped.matched, stopped.retryAt], ['paused', 'rateLimited', 19, 19, 200_000])
   assert.equal(h.requests.length, 20)
@@ -143,6 +149,7 @@ test('a hold at item 20 preserves 19 results and reopening continues at item 20'
   assert.deepEqual(h.requests[20], {bvid: selected[19].source.bvid, options: {background: true, resume: true}})
   assert.equal(reopened.useLinkedMatchJobs.getState()[folderId].job.state, 'completed')
   assert.equal(h.matches.length, 100)
+  assert.deepEqual(h.legacyChoices, Array(100).fill(true))
   assert.equal(new Set(h.matches).size, 100)
   assert.deepEqual(
     h.requests.slice(21).map(r => r.bvid),
@@ -220,5 +227,21 @@ test('a confirmed unavailable video is skipped and does not leave the entire job
   }
   await service.runLinkedMatch(folderId, callbacks(), {tracks: selected.slice(0, 2)})
   assert.deepEqual(h.matches, [`bilibili:${selected[1].source.bvid}:1`])
+  assert.equal(h.snapshot().state, 'completed')
+})
+
+test('a mixed linked job resolves whole videos and preserves the selected parts of neighboring videos', async () => {
+  const h = setup(),
+    service = h.reopen()
+  const whole = selected[0]
+  const {bvid} = selected[1].source
+  const part = {id: `bilibili:${bvid}:4`, source: {bvid, cid: 4}}
+  h.fixture.detail = async bvid => {
+    h.requests.push({bvid})
+    return {bvid, parts: [{cid: 1}, {cid: 2}, {cid: 3}]}
+  }
+  await service.runLinkedMatch(folderId, callbacks(), {tracks: [whole, part], selectedParts: [part]})
+  assert.deepEqual(h.requests, [{bvid: whole.source.bvid}])
+  assert.deepEqual(h.matches, [`bilibili:${whole.source.bvid}:1`, `bilibili:${whole.source.bvid}:2`, `bilibili:${whole.source.bvid}:3`, part.id])
   assert.equal(h.snapshot().state, 'completed')
 })

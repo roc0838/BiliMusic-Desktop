@@ -69,6 +69,7 @@ class OutputGainTest {
         gain.transition(0, true)
         assertEquals(-6.0, gain.current(150), 0.000001)
         assertFalse(gain.configure(false, 1))
+        assertFalse(gain.plan(-18.0, 1))
         gain.transition(300, false)
         assertEquals(-12.0, gain.current(300), 0.000001)
         gain.configure(false, 3)

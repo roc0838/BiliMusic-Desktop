@@ -1,0 +1,5 @@
+{
+  "kind": "changed",
+  "platforms": ["all"],
+  "summary": "新安装默认使用列表循环，已保存的播放模式继续生效。"
+}

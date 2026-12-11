@@ -15,7 +15,7 @@ internal class NativeQueue {
     var tracks: List<JSONObject> = emptyList()
         private set
     val expanded = JSONObject()
-    private var repeatMode = "off"
+    private var repeatMode = "all"
     private val shuffle = ShuffleDeck()
 
     private data class NextEntry(

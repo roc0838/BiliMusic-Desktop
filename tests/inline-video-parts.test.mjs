@@ -28,9 +28,10 @@ const output = await build({
           useVisibleVideoPages: 'export const useVisibleVideoPages=()=>({ref:{current:null},pages:[]})',
           TrackMenuButton: 'export const TrackMenuButton=()=>null',
           useTrackSelection: 'export const useTrackSelection=()=>({selecting:globalThis.inlinePartsSelecting,selected:[],ids:new Set(),enter(){},toggle(){}});export const BatchTrackActions=()=>null',
+          useMultipartSelection: 'export const useMultipartSelection=()=>({selecting:globalThis.inlinePartsSelecting,selected:[],state:()=>false,enter(){},toggle(){}});export const groupVideoParts=()=>new Map();export const selectionScope=()=>""',
           platform: 'export const isMobile=false;export const isOHOS=false;export const externalDesktopPlugins=false'
         }
-        b.onResolve({filter: /\/(playerStore|useLocateCurrentRow|useVisibleVideoPages|TrackMenuButton|useTrackSelection|platform)$/}, args => ({path: args.path.split('/').at(-1), namespace: 'fixture'}))
+        b.onResolve({filter: /\/(playerStore|useLocateCurrentRow|useVisibleVideoPages|TrackMenuButton|useTrackSelection|useMultipartSelection|platform)$/}, args => ({path: args.path.split('/').at(-1), namespace: 'fixture'}))
         b.onResolve({filter: /services\/contentVisibility$/}, () => ({path: 'visibility', namespace: 'fixture'}))
         b.onLoad({filter: /.*/, namespace: 'fixture'}, args => ({contents: modules[args.path], loader: 'js'}))
       }
@@ -98,7 +99,9 @@ test('only the chosen row gets details, and batch selection temporarily hides ne
   const html = render({renderDetails: track => (track.id === 'B' ? createElement('aside', null, 'CHOSEN_PARTS') : null)})
   assert.equal((html.match(/CHOSEN_PARTS/g) || []).length, 1)
   assert.ok(html.indexOf('VIDEO_B') < html.indexOf('CHOSEN_PARTS') && html.indexOf('CHOSEN_PARTS') < html.indexOf('VIDEO_C'))
-  assert.match(render({selecting: true}), /class="track-selection-normal" inert=""><aside data-detail-for="A">DETAIL_A/)
+  const selecting = render({selecting: true})
+  assert.doesNotMatch(selecting, /data-detail-for=/)
+  assert.match(selecting, /aria-label="展开 VIDEO_A 的分 P"/)
   assert.equal(render({visibleTracks: []}), '')
 })
 test('unmanaged search parts stay complete, bookmarked and followed content exposes management', () => {

@@ -11,6 +11,7 @@ const stubs = {
     export const fromStoredTrack = track => track
     export const lyricMatchVersion = async () => 'first'
     export const getVideoParts = () => Promise.resolve(globalThis.extensionPlayerFixture.detail ?? null)
+    export const loadRecognitionUploaderAffinities = async () => globalThis.extensionPlayerFixture.uploaderAffinities
     export const searchLyrics = () => null
     export const searchMetadataCatalog = () => null
   `,
@@ -23,7 +24,10 @@ const stubs = {
     export const seasonPlaybackQueue = () => null
     export const updatePlaybackQueue = () => false
   `,
-  '../../services/playlistImport': 'export const findImportCandidates = () => []; export const searchReplacementVideos = () => []',
+  '../../services/playlistImport': `
+    export const findImportCandidates = (...args) => globalThis.extensionPlayerFixture.findImportCandidates(...args)
+    export const searchReplacementVideos = () => []
+  `,
   '../../services/mediaSources': 'export const getSeason = () => null; export const seasonTracks = () => []',
   '../../services/playbackChapters': 'export const listOfficialChapters = () => []; export const readSavedChapters = () => null; export const writeSavedChapters = () => null'
 }
@@ -31,7 +35,7 @@ const stubs = {
 const {outputFiles} = await build({
   stdin: {
     contents:
-      "export {musicHandlers, playerSnapshot} from './src/features/plugins/music'; export {PluginSession} from './src/features/plugins/context'; export {rememberExternalSongs, issueEnrichment} from './src/features/plugins/externalEvidence'; export {applicationRoutes} from './src/features/plugins/serviceRoutes'",
+      "export {musicHandlers, playerSnapshot} from './src/features/plugins/music'; export {PluginSession} from './src/features/plugins/context'; export {rememberExternalSongs, issueEnrichment} from './src/features/plugins/externalEvidence'; export {applicationRoutes} from './src/features/plugins/serviceRoutes'; export {chooseImportMatch} from './src/services/playlistImportModel'",
     resolveDir: process.cwd()
   },
   bundle: true,
@@ -48,7 +52,7 @@ const {outputFiles} = await build({
     }
   ]
 })
-const {musicHandlers, playerSnapshot, PluginSession, rememberExternalSongs, issueEnrichment, applicationRoutes} = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'))
+const {musicHandlers, playerSnapshot, PluginSession, rememberExternalSongs, issueEnrichment, applicationRoutes, chooseImportMatch} = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'))
 
 async function fixture(complete) {
   const invokeCalls = []
@@ -148,6 +152,42 @@ test('the SDK default add still appends to the end of an existing queue', async 
     env.player.queue.map(track => track.id),
     ['current', 'existing-tail', env.track.id]
   )
+})
+
+test('catalog.matchExternal uses comments and local uploader affinity in the choice and reported score', async () => {
+  const session = new PluginSession('test', {id: 'test.extension'}, [{name: 'catalog.search', scope: {kinds: ['video'], providers: ['bilibili']}}])
+  const song = {title: '再遇见', artists: ['苏打绿'], durationMs: 277_000}
+  const choices = [
+    {bvid: 'BV1234567891', uploaderId: 1, commentCount: 0},
+    {bvid: 'BV1234567892', uploaderId: 2, commentCount: 900},
+    {bvid: 'BV1234567893', uploaderId: 3, commentCount: 500}
+  ].map(({bvid, uploaderId, commentCount}) => {
+    const title = '苏打绿《再遇见》'
+    return {
+      track: {id: bvid, title, artist: '苏打绿', durationSeconds: 277, source: {bvid, cid: 123, uploaderId}},
+      evidence: {bvid, cid: 123, title, partCount: 1, detailsVerified: true, durationSeconds: 277, playCount: 10_000, commentCount, uploaderId}
+    }
+  })
+  const match = uploaderAffinities => {
+    globalThis.extensionPlayerFixture = {
+      uploaderAffinities,
+      findImportCandidates(source, signal, manualKeyword, options) {
+        assert.equal(signal, session.signal)
+        return [chooseImportMatch(source, choices, options)]
+      }
+    }
+    return musicHandlers['catalog.matchExternal'](session, {args: [song]})
+  }
+  const comments = await match(new Map())
+  assert.equal(comments.candidates[0].track.source.videoId, choices[1].track.id)
+  assert.ok(comments.candidates[0].evidence.includes('互动热度高'))
+  const preferred = await match(new Map([['id:3', 20]]))
+  assert.equal(preferred.decision, 'matched')
+  assert.equal(preferred.chosen, preferred.candidates[0].track.ref)
+  assert.equal(preferred.candidates[0].track.source.videoId, choices[2].track.id)
+  assert.ok(preferred.candidates[0].evidence.includes('互动热度高'))
+  assert.ok(preferred.candidates[0].evidence.includes('偏好 UP 主'))
+  assert.ok(preferred.candidates[0].score > comments.candidates[0].score)
 })
 
 test('catalog.resolve accepts the same bare IDs and Bilibili link shapes', async () => {

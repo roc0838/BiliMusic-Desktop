@@ -42,8 +42,8 @@ fn seed_user(db: &Database, name: &str) {
          INSERT INTO favorites(track_id) VALUES('bilibili:BV1xx411c7mD:1');
          INSERT INTO play_history(track_id,played_at,progress_seconds)
             VALUES('bilibili:BV1xx411c7mD:1','2026-12-01 00:00:01',12);
-         INSERT INTO lyrics(track_id,provider,provider_lyric_id,raw_text,parsed_json,bias_ms,selected_manually)
-            VALUES('bilibili:BV1xx411c7mD:1','netease','123','DEVICE-LYRIC-TEXT','[]',42,1);
+         INSERT INTO lyrics(track_id,provider,provider_lyric_id,raw_text,parsed_json,bias_ms,selected_manually,bias_source)
+            VALUES('bilibili:BV1xx411c7mD:1','netease','123','DEVICE-LYRIC-TEXT','[]',42,1,'manual');
          INSERT INTO collections(bvid) VALUES('BV1xx411c7mD');
          INSERT INTO collection_progress(reference,bvid,cid,position_ms,observed_at)
             VALUES('BV1xx411c7mD','BV1xx411c7mD',1,123,456);
@@ -107,6 +107,44 @@ fn read_value(db: &Database, sql: &str) -> String {
         .unwrap()
         .query_row(sql, [], |row| row.get(0))
         .unwrap()
+}
+
+#[test]
+fn backups_preserve_zero_bias_sources_and_infer_missing_legacy_sources() {
+    let root = TempDirectory::new();
+    let (db, session) = database(&root, "");
+    seed_user(&db, "Playlist");
+    for (bias, source, legacy) in [
+        (0, "auto", "none"),
+        (0, "manual", "none"),
+        (-250, "manual", "manual"),
+    ] {
+        db.0.lock()
+            .unwrap()
+            .execute(
+                "UPDATE lyrics SET bias_ms=?1,bias_source=?2,selected_manually=0",
+                rusqlite::params![bias, source],
+            )
+            .unwrap();
+        let bundle = build(&db, &session).unwrap();
+        let mut data: Value = serde_json::from_str(&bundle.backup_json).unwrap();
+        assert_eq!(data["tables"]["lyrics"][0][5], source);
+        data["tables"]["lyrics"][0].as_array_mut().unwrap().pop();
+        let legacy_backup = serde_json::to_string(&data).unwrap();
+        let mut manifest: Value = serde_json::from_str(&bundle.manifest_json).unwrap();
+        manifest["backupSize"] = json!(legacy_backup.len());
+        manifest["backupSha256"] = json!(super::super::causal::hash(legacy_backup.as_bytes()));
+        let (_, legacy_payload) = files::parse(&manifest.to_string(), &legacy_backup).unwrap();
+        for (data, expected) in [(payload(&bundle), source), (legacy_payload, legacy)] {
+            let target = TempDirectory::new();
+            let (dest, dest_session) = database(&target, "");
+            restore(&dest, data, ImportMode::Merge, &dest_session).unwrap();
+            assert_eq!(
+                read_value(&dest, "SELECT bias_source FROM lyrics"),
+                expected
+            );
+        }
+    }
 }
 
 #[test]
@@ -182,7 +220,7 @@ fn guest_and_account_exports_include_only_active_portable_data() {
         assert_eq!(library["listening"][0]["uid"], "");
         assert_eq!(
             library["tables"]["lyrics"][0],
-            json!([TRACK, "netease", "123", 42, 1])
+            json!([TRACK, "netease", "123", 42, 1, "manual"])
         );
         for forbidden in [
             "COOKIE",
@@ -285,6 +323,7 @@ fn overwrite_restores_portable_data_without_touching_device_data_and_keeps_snaps
         ("SELECT group_concat(name) FROM playlists", "Backup name"),
         ("SELECT cover_url FROM collections", ""),
         ("SELECT CAST(bias_ms AS TEXT) FROM lyrics", "42"),
+        ("SELECT bias_source FROM lyrics", "manual"),
         ("SELECT target_path FROM downloads", "DOWNLOAD-PATH"),
         (
             "SELECT lines_json FROM offline_subtitles",

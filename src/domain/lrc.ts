@@ -55,6 +55,18 @@ function withoutTimestamps(text: string, tokens: readonly TimestampToken[]) {
 }
 
 const stampMs = (token: TimestampToken) => Number(token.minute) * 60_000 + Number(token.second) * 1000 + Number((token.fraction || '').padEnd(3, '0').slice(0, 3))
+
+export function wordsMatchLyricLine(words: LyricWord[] | undefined, timeMs: number, text: string) {
+  if (!words?.length || words.map(word => word.text).join('') !== text) return false
+  return words.every((word, index) => {
+    const {startTimeMs, endTimeMs} = word
+    if (!Number.isFinite(startTimeMs) || !Number.isFinite(endTimeMs) || startTimeMs < timeMs || endTimeMs <= startTimeMs) return false
+    const previous = words[index - 1]
+    // QQ QRC can overlap neighboring word boundaries by one millisecond.
+    return !previous || (startTimeMs >= Math.max(previous.startTimeMs, previous.endTimeMs - 1) && endTimeMs >= previous.endTimeMs)
+  })
+}
+
 export function parseLrc(source: string): LyricLine[] {
   const lines: LyricLine[] = []
   for (const rawLine of source.split(/\r?\n/)) {
@@ -73,7 +85,7 @@ export function parseLrc(source: string): LyricLine[] {
     for (const match of lineTokens) {
       const timeMs = stampMs(match)
       // Use word timing only if it covers the complete, unchanged sentence.
-      const validWords = words.length > 0 && words.map(word => word.text).join('') === text && words.every((word, index) => word.startTimeMs >= timeMs && (!index || word.startTimeMs >= words[index - 1].endTimeMs))
+      const validWords = wordsMatchLyricLine(words, timeMs, text)
       lines.push({timeMs, text, ...(validWords ? {words, endTimeMs: words[words.length - 1].endTimeMs} : {})})
     }
   }

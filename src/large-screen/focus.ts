@@ -152,7 +152,9 @@ export function installDirectionalFocus(options: {onEdit?: () => void} = {}) {
     const modal = scope !== document.querySelector('.large-shell')
     const region = current.closest<HTMLElement>(regionSelector) || (main && inContent(current, main) ? main : scope)
     const wideControl = !modal && current.closest('.large-player[data-wide-media]') && current.closest(playerControlRow)
-    if (!modal && (wideControl || region.matches('.large-player-header') || region.matches('.large-player-footer')) && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+    const fullLyricStage = !modal && current.closest('.large-player[data-mode="lyrics"]')
+    const lyricFooter = fullLyricStage && region.matches('.large-player-footer')
+    if (!modal && (wideControl || region.matches('.large-player-header') || (region.matches('.large-player-footer') && !lyricFooter)) && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
       // Clipped lyric rows still have DOM rectangles, sometimes level with the
       // footer. A toolbar follows its visible controls, never those rectangles.
       const controls = elements.filter(el => (wideControl ? el.closest(playerControlRow) : region.contains(el)))
@@ -177,6 +179,7 @@ export function installDirectionalFocus(options: {onEdit?: () => void} = {}) {
       if (lastHeader?.isConnected && items.includes(lastHeader)) lastHeader.focus()
       else transfer(items)
     }
+    const activeLyric = () => elements.find(el => el.getAttribute('aria-current') === 'true' && el.closest('.large-lyric-window'))
     if (!modal && region.matches('.large-lyrics') && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
       // Lyric rows scroll independently: nearby controls need not overlap the
       // selected line vertically. Always provide a route out of this column.
@@ -192,6 +195,11 @@ export function installDirectionalFocus(options: {onEdit?: () => void} = {}) {
       return
     }
     if (!modal && region.matches('.large-player-header') && event.key === 'ArrowDown') {
+      if (fullLyricStage) {
+        const destination = activeLyric() ?? elements.find(el => el.closest('.large-lyric-window')) ?? elements.find(el => el.dataset.focus === 'playback-seek')
+        destination?.focus({preventScroll: true})
+        return
+      }
       const items = elements.filter(el => el.closest('.large-player-info,.large-lyrics'))
       const next = nextFocus(
         origin,
@@ -220,7 +228,7 @@ export function installDirectionalFocus(options: {onEdit?: () => void} = {}) {
       else if (main) transfer(elements.filter(el => inContent(el, main)))
       return
     }
-    if (!modal && region.matches('.large-player-footer') && event.key === 'ArrowUp') {
+    if (!modal && !fullLyricStage && region.matches('.large-player-footer') && event.key === 'ArrowUp') {
       if (wideControl) {
         const content = elements.filter(el => {
           const panel = el.closest('.large-media-stage,.large-lyrics')
@@ -242,11 +250,18 @@ export function installDirectionalFocus(options: {onEdit?: () => void} = {}) {
           if (modal) return true
           if (region === nav || region === dock) return region.contains(el)
           if (nav?.contains(el) || dock?.contains(el)) return false
+          if (lyricFooter && !region.contains(el)) return false
           const rect = pickRect(el)
           return Math.min(rect.top + rect.height, origin.top + origin.height) > Math.max(rect.top, origin.top)
         })
     const rects = candidates.map(el => ({id: String(elements.indexOf(el)), ...pickRect(el)}))
     let next = vertical ? nextRowFocus(origin, rects, event.key) : nextFocus(origin, rects, event.key as Direction)
+    if (next === undefined && lyricFooter && event.key === 'ArrowUp') {
+      const lyric = activeLyric()
+      if (lyric) lyric.focus({preventScroll: true})
+      else enterHeader()
+      return
+    }
     if (next === undefined && vertical && !modal && region !== nav && region !== main && main?.contains(region)) {
       if (event.key === 'ArrowDown' && region.matches('.large-player-info,.large-lyrics')) {
         transfer(elements.filter(el => el.closest('.large-player-footer')))

@@ -104,7 +104,7 @@ function PreferenceSummary({preferences}: {readonly preferences?: ListeningPrefe
                 return (
                   <button key={item.key} type="button" className="preference-capsule" data-kind={item.kind} data-tier={tier} aria-label={`${item.label}，${preferenceKinds[item.kind]}，${duration(item.seconds)}`} aria-pressed={item.key === picked} onClick={() => setPicked(picked === item.key ? undefined : item.key)}>
                     <i aria-hidden="true" />
-                    <span>{item.label}</span>
+                    <span title={item.label}>{item.label}</span>
                   </button>
                 )
               })}
@@ -116,7 +116,7 @@ function PreferenceSummary({preferences}: {readonly preferences?: ListeningPrefe
                 <span className="detail-kind-chip" data-kind={selected.kind}>
                   {preferenceKinds[selected.kind]}
                 </span>
-                <strong>{selected.label}</strong>
+                <strong title={selected.label}>{selected.label}</strong>
                 <span className="detail-metric">
                   {duration(selected.seconds)} · {shareOf(selected.seconds)}%
                 </span>

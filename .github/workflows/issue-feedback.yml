@@ -27,5 +27,5 @@ jobs:
             exit 0
           fi
 
-          printf -v reply '@%s 感谢关注 BiliMusic！遇到使用问题或有功能建议，推荐在 App 的「我的 → 关于 BiliMusic → 意见反馈」提交（车机版在「设置 → 意见反馈」），也欢迎到 QQ 群 **1132131566** 交流反馈～\n\n<!-- bilimusic-issue-feedback -->' "$ISSUE_AUTHOR"
+          printf -v reply '@%s 感谢关注 BiliMusic！遇到使用问题或有功能建议，推荐在 App 的「我的 → 关于 BiliMusic → 意见反馈」提交（车机版在「设置 → 意见反馈」），也欢迎到 QQ 2 群 **1137265499** 交流反馈～\n\n<!-- bilimusic-issue-feedback -->' "$ISSUE_AUTHOR"
           gh api --method POST "$comments" --raw-field "body=$reply" --silent

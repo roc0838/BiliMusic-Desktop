@@ -6,6 +6,7 @@ const installers = {
   queryKeys: 'installAccountQueryScope',
   localPlayback: 'installLocalPlayback',
   updates: 'startUpdateChecks',
+  musicLexicon: 'startMusicLexiconChecks',
   feedbackUpdates: 'startFeedbackUpdateChecks',
   safeAreaRuntime: 'installSafeAreaPlugins',
   pluginRegistry: 'installPluginMaintenance',

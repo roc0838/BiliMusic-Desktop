@@ -1,4 +1,7 @@
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{
+    Connection, OptionalExtension, params,
+    types::{FromSql, FromSqlError, FromSqlResult, ValueRef},
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -15,6 +18,47 @@ fn default_provider() -> String {
     "lrclib".into()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LyricBiasSource {
+    None,
+    Auto,
+    Manual,
+}
+
+impl LyricBiasSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Auto => "auto",
+            Self::Manual => "manual",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "none" => Some(Self::None),
+            "auto" => Some(Self::Auto),
+            "manual" => Some(Self::Manual),
+            _ => None,
+        }
+    }
+
+    pub fn from_legacy(bias_ms: i64) -> Self {
+        if bias_ms == 0 {
+            Self::None
+        } else {
+            Self::Manual
+        }
+    }
+}
+
+impl FromSql for LyricBiasSource {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        Self::parse(value.as_str()?).ok_or(FromSqlError::InvalidType)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredLyrics {
@@ -24,6 +68,7 @@ pub struct StoredLyrics {
     pub raw_text: String,
     pub parsed_json: String,
     pub bias_ms: i64,
+    pub bias_source: LyricBiasSource,
     pub selected_manually: bool,
     pub write_token: String,
     pub account_session: String,
@@ -44,7 +89,7 @@ impl LyricsRepository {
         // An explicit blank selection travels through the existing sync record
         // and protects the user's choice from delayed automatic matches.
         let changed = connection.execute(
-            "UPDATE lyrics SET provider='local',provider_lyric_id='cleared',raw_text='',parsed_json='[]',bias_ms=0,selected_manually=1,updated_at=CURRENT_TIMESTAMP
+            "UPDATE lyrics SET provider='local',provider_lyric_id='cleared',raw_text='',parsed_json='[]',bias_ms=0,bias_source='none',selected_manually=1,updated_at=CURRENT_TIMESTAMP
              WHERE track_id=?1 AND write_token=?2",
             params![expected.track_id, expected.write_token],
         )?;
@@ -75,9 +120,9 @@ impl LyricsRepository {
     pub fn get(connection: &Connection, track_id: &str) -> rusqlite::Result<Option<StoredLyrics>> {
         let account_session = super::super::database::account_session(connection)?;
         connection.query_row(
-            "SELECT track_id,provider,COALESCE(provider_lyric_id,''),raw_text,parsed_json,bias_ms,selected_manually,write_token FROM lyrics WHERE track_id=?1",
+            "SELECT track_id,provider,COALESCE(provider_lyric_id,''),raw_text,parsed_json,bias_ms,bias_source,selected_manually,write_token FROM lyrics WHERE track_id=?1",
             params![track_id],
-            |row| Ok(StoredLyrics { track_id: row.get(0)?, provider: row.get(1)?, provider_lyric_id: row.get(2)?, raw_text: row.get(3)?, parsed_json: row.get(4)?, bias_ms: row.get(5)?, selected_manually: row.get(6)?, write_token: row.get(7)?, account_session: account_session.clone() }),
+            |row| Ok(StoredLyrics { track_id: row.get(0)?, provider: row.get(1)?, provider_lyric_id: row.get(2)?, raw_text: row.get(3)?, parsed_json: row.get(4)?, bias_ms: row.get(5)?, bias_source: row.get(6)?, selected_manually: row.get(7)?, write_token: row.get(8)?, account_session: account_session.clone() }),
         ).optional()
     }
 
@@ -125,7 +170,8 @@ impl LyricsRepository {
             "INSERT INTO lyrics (track_id,provider,provider_lyric_id,raw_text,parsed_json,selected_manually)
              VALUES (?1,?6,?2,?3,?4,?5)
              ON CONFLICT(track_id) DO UPDATE SET provider=excluded.provider,provider_lyric_id=excluded.provider_lyric_id,
-               raw_text=excluded.raw_text,parsed_json=excluded.parsed_json,selected_manually=excluded.selected_manually,updated_at=CURRENT_TIMESTAMP",
+               raw_text=excluded.raw_text,parsed_json=excluded.parsed_json,selected_manually=excluded.selected_manually,
+               bias_ms=0,bias_source='none',updated_at=CURRENT_TIMESTAMP",
             params![track_id, lyrics.provider_lyric_id, lyrics.raw_text, lyrics.parsed_json, manual, lyrics.provider],
         )?;
         Self::get(connection, track_id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)
@@ -135,6 +181,7 @@ impl LyricsRepository {
         connection: &Connection,
         track_id: &str,
         bias_ms: i64,
+        bias_source: LyricBiasSource,
         expected: &StoredLyrics,
     ) -> rusqlite::Result<Option<StoredLyrics>> {
         if track_id != expected.track_id
@@ -143,8 +190,8 @@ impl LyricsRepository {
             return Ok(None);
         }
         let changed = connection.execute(
-            "UPDATE lyrics SET bias_ms=?2,updated_at=CURRENT_TIMESTAMP WHERE track_id=?1 AND provider=?3 AND COALESCE(provider_lyric_id,'')=?4 AND write_token=?5 AND bias_ms=?6 AND raw_text=?7 AND parsed_json=?8",
-            params![track_id,bias_ms,expected.provider,expected.provider_lyric_id,expected.write_token,expected.bias_ms,expected.raw_text,expected.parsed_json],
+            "UPDATE lyrics SET bias_ms=?2,bias_source=?3,updated_at=CURRENT_TIMESTAMP WHERE track_id=?1 AND provider=?4 AND COALESCE(provider_lyric_id,'')=?5 AND write_token=?6 AND bias_ms=?7 AND bias_source=?8 AND raw_text=?9 AND parsed_json=?10",
+            params![track_id,bias_ms,bias_source.as_str(),expected.provider,expected.provider_lyric_id,expected.write_token,expected.bias_ms,expected.bias_source.as_str(),expected.raw_text,expected.parsed_json],
         )?;
         if changed == 1 {
             Self::get(connection, track_id)
@@ -153,16 +200,14 @@ impl LyricsRepository {
         }
     }
 
-    // There is no IPC command for adjusting saved lyrics bias yet; the method
-    // keeps the storage rule under test.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn set_bias(
         connection: &Connection,
         track_id: &str,
         bias_ms: i64,
     ) -> rusqlite::Result<StoredLyrics> {
         connection.execute(
-            "UPDATE lyrics SET bias_ms=?2,updated_at=CURRENT_TIMESTAMP WHERE track_id=?1",
+            "UPDATE lyrics SET bias_ms=?2,bias_source='manual',updated_at=CURRENT_TIMESTAMP WHERE track_id=?1",
             params![track_id, bias_ms],
         )?;
         Self::get(connection, track_id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)
@@ -183,6 +228,7 @@ mod tests {
                track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
                provider TEXT NOT NULL, provider_lyric_id TEXT, raw_text TEXT NOT NULL,
                parsed_json TEXT NOT NULL, bias_ms INTEGER NOT NULL DEFAULT 0,
+               bias_source TEXT NOT NULL DEFAULT 'none',
                selected_manually INTEGER NOT NULL DEFAULT 0,
                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
              );
@@ -221,18 +267,30 @@ mod tests {
             )
             .unwrap();
         assert!(
-            LyricsRepository::set_bias_if_current(&connection, track_id, 500, &original)
-                .unwrap()
-                .is_none()
+            LyricsRepository::set_bias_if_current(
+                &connection,
+                track_id,
+                500,
+                LyricBiasSource::Auto,
+                &original
+            )
+            .unwrap()
+            .is_none()
         );
         let current = LyricsRepository::get(&connection, track_id)
             .unwrap()
             .unwrap();
         assert_eq!(current.write_token, original.write_token);
         assert_eq!(current.bias_ms, 900);
-        let saved = LyricsRepository::set_bias_if_current(&connection, track_id, 1150, &current)
-            .unwrap()
-            .unwrap();
+        let saved = LyricsRepository::set_bias_if_current(
+            &connection,
+            track_id,
+            1150,
+            LyricBiasSource::Auto,
+            &current,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(saved.bias_ms, 1150);
     }
 
@@ -242,9 +300,10 @@ mod tests {
         let id = "bilibili:BV1test12345:42";
         let selection = SaveLyricsInput { provider: "netease".into(), provider_lyric_id: "42".into(), raw_text: "[00:01]歌词".into(), parsed_json: r#"[{"timeMs":1000,"text":"歌词","words":[{"text":"歌词","startTimeMs":1000,"endTimeMs":2000}]}]"#.into() };
         let original = LyricsRepository::save(&c, id, &selection, true).unwrap();
-        let aligned = LyricsRepository::set_bias_if_current(&c, id, 2500, &original)
-            .unwrap()
-            .unwrap();
+        let aligned =
+            LyricsRepository::set_bias_if_current(&c, id, 2500, LyricBiasSource::Auto, &original)
+                .unwrap()
+                .unwrap();
         assert_eq!(aligned.bias_ms, 2500);
         assert_eq!(aligned.raw_text, original.raw_text);
         assert_eq!(aligned.parsed_json, original.parsed_json);
@@ -252,7 +311,7 @@ mod tests {
         assert!(aligned.selected_manually);
         // Another adjustment must win over an older computation.
         assert!(
-            LyricsRepository::set_bias_if_current(&c, id, 3000, &original)
+            LyricsRepository::set_bias_if_current(&c, id, 3000, LyricBiasSource::Auto, &original)
                 .unwrap()
                 .is_none()
         );
@@ -266,21 +325,18 @@ mod tests {
         LyricsRepository::save(&c, id, &other, true).unwrap();
         let current = LyricsRepository::save(&c, id, &selection, true).unwrap();
         assert!(
-            LyricsRepository::set_bias_if_current(&c, id, 3000, &aligned)
+            LyricsRepository::set_bias_if_current(&c, id, 3000, LyricBiasSource::Auto, &aligned)
                 .unwrap()
                 .is_none()
         );
         c.execute("UPDATE account_session SET token='another-login'", [])
             .unwrap();
         assert!(
-            LyricsRepository::set_bias_if_current(&c, id, 3000, &current)
+            LyricsRepository::set_bias_if_current(&c, id, 3000, LyricBiasSource::Auto, &current)
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(
-            LyricsRepository::get(&c, id).unwrap().unwrap().bias_ms,
-            2500
-        );
+        assert_eq!(LyricsRepository::get(&c, id).unwrap().unwrap().bias_ms, 0);
     }
 
     #[test]
@@ -354,9 +410,10 @@ mod tests {
             parsed_json: "[]".into(),
         };
         let saved = LyricsRepository::save(&c, id, &original, true).unwrap();
-        let delayed = LyricsRepository::set_bias_if_current(&c, id, -95_000, &saved)
-            .unwrap()
-            .unwrap();
+        let delayed =
+            LyricsRepository::set_bias_if_current(&c, id, -95_000, LyricBiasSource::Auto, &saved)
+                .unwrap()
+                .unwrap();
         assert_eq!(delayed.bias_ms, -95_000);
         let cleared = LyricsRepository::clear_if_current(&c, &delayed)
             .unwrap()
@@ -372,7 +429,7 @@ mod tests {
                 .is_none()
         );
         assert!(
-            LyricsRepository::set_bias_if_current(&c, id, 950, &delayed)
+            LyricsRepository::set_bias_if_current(&c, id, 950, LyricBiasSource::Auto, &delayed)
                 .unwrap()
                 .is_none()
         );
@@ -382,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn saves_manual_selection_and_persists_long_bias() {
+    fn saves_manual_selection_and_resets_bias_on_replacement() {
         let connection = database();
         let input = SaveLyricsInput {
             provider: "lrclib".into(),
@@ -413,6 +470,7 @@ mod tests {
         let imported =
             LyricsRepository::save(&connection, &stored.track_id, &imported, true).unwrap();
         assert_eq!(imported.provider, "local");
-        assert_eq!(imported.bias_ms, 90_000);
+        assert_eq!(imported.bias_ms, 0);
+        assert_eq!(imported.bias_source, LyricBiasSource::None);
     }
 }

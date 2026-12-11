@@ -12,6 +12,7 @@ const boundaries = new Map([
   ['playerStore', 'export const usePlayerStore = selector => selector(globalThis.miniPlayback)'],
   ['desktopApi', 'export const inDesktopShell = true; export const getStoredLyrics = async () => null; export const commandErrorMessage = String'],
   ['immersiveWindow', 'export const setMiniPlayerPanel = async () => {}'],
+  ['useAutoLyricAlignment', 'export const useAutoLyricAlignment = () => {}'],
   ['mediaSources', 'export const getSubtitles = async () => []; export const getSubtitleLines = async () => []']
 ])
 
@@ -32,7 +33,7 @@ const output = await build({
     {
       name: 'mini-player-boundaries',
       setup(builder) {
-        builder.onResolve({filter: /\/(playerStore|desktopApi|immersiveWindow|mediaSources)$/}, ({path}) => ({
+        builder.onResolve({filter: /\/(playerStore|desktopApi|immersiveWindow|mediaSources|useAutoLyricAlignment)$/}, ({path}) => ({
           path: path.split('/').at(-1),
           namespace: 'fixture'
         }))

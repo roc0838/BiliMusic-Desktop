@@ -639,10 +639,7 @@ pub(super) fn verify_executable(
             .get("iconThemes")
             .is_none_or(|value| super::icon_themes::valid_declarations(value, &resources))
         || (manifest.host_api_version == 2 && manifest.contributes.contains_key("settings"))
-        || !manifest
-            .contributes
-            .get("slots")
-            .is_none_or(valid_slot_labels)
+        || !valid_slots(&manifest)
     {
         return None;
     }
@@ -686,18 +683,92 @@ fn valid_device_layout(layout: &Value) -> bool {
             })
 }
 
-fn valid_slot_labels(slots: &Value) -> bool {
-    slots.as_array().is_some_and(|slots| {
-        slots.iter().all(|slot| {
-            slot.get("tabLabel").is_none_or(|label| {
-                slot.get("template").and_then(Value::as_str) == Some("rankedList")
-                    && label.as_str().is_some_and(|label| {
-                        !label.trim().is_empty()
-                            && label.encode_utf16().count() <= 80
-                            && !label.contains('\0')
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlotDeclaration {
+    id: String,
+    title: String,
+    placement: SlotPlacement,
+    template: SlotTemplate,
+    #[serde(default, deserialize_with = "optional_text")]
+    command: Option<String>,
+    #[serde(default, rename = "tabLabel", deserialize_with = "optional_text")]
+    tab_label: Option<String>,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+enum SlotPlacement {
+    #[serde(rename = "explore.cards")]
+    Cards,
+    #[serde(rename = "explore.rankings")]
+    Rankings,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+enum SlotTemplate {
+    #[serde(rename = "card")]
+    Card,
+    #[serde(rename = "rankedList")]
+    RankedList,
+}
+
+fn optional_text<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(String::deserialize(deserializer)?))
+}
+
+fn local_id(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    (1..=64).contains(&value.len())
+        && bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+        && bytes.all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        })
+}
+
+fn valid_slots(manifest: &ExecutableManifest) -> bool {
+    let Some(value) = manifest.contributes.get("slots") else {
+        return true;
+    };
+    let Ok(slots) = serde_json::from_value::<Vec<SlotDeclaration>>(value.clone()) else {
+        return false;
+    };
+    if slots.is_empty() {
+        return true;
+    }
+    // Slot entries point at plugin code, so resource-only packages cannot
+    // declare them. The same rule is enforced by the SDK before publishing.
+    if manifest.entry.is_none() || slots.len() > 50 {
+        return false;
+    }
+    let commands = manifest
+        .contributes
+        .get("commands")
+        .and_then(Value::as_array);
+    let mut ids = BTreeSet::new();
+    slots.iter().all(|slot| {
+        local_id(&slot.id)
+            && !slot.title.trim().is_empty()
+            && slot.title.encode_utf16().count() <= 160
+            && !slot.title.contains('\0')
+            && (slot.placement == SlotPlacement::Cards) == (slot.template == SlotTemplate::Card)
+            && slot.command.as_deref().is_none_or(|command| {
+                local_id(command)
+                    && commands.is_some_and(|commands| {
+                        commands
+                            .iter()
+                            .any(|item| item.get("id").and_then(Value::as_str) == Some(command))
                     })
             })
-        })
+            && slot.tab_label.as_deref().is_none_or(|label| {
+                slot.template == SlotTemplate::RankedList
+                    && !label.trim().is_empty()
+                    && label.encode_utf16().count() <= 80
+                    && !label.contains('\0')
+            })
+            && ids.insert(slot.id.as_str())
     })
 }
 
@@ -732,11 +803,40 @@ fn package_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        DesktopRelease, Platform, platform_permission, schema, valid_device_layout,
-        valid_slot_labels, verify_executable,
+        DesktopRelease, ExecutableManifest, Platform, platform_permission, schema,
+        valid_device_layout, valid_slots, verify_executable,
     };
     use semver::Version;
-    use serde_json::json;
+    use serde_json::{Value, json};
+
+    fn slots_are_valid(entry: Option<&str>, contributes: Value) -> bool {
+        let manifest: ExecutableManifest = serde_json::from_value(json!({
+            "format": "bmplugin/1",
+            "id": "fixture.slots",
+            "version": "1.0.0",
+            "hostApiVersion": 2,
+            "minAppVersion": "0.4.8",
+            "platforms": ["windows"],
+            "entry": entry,
+            "permissions": [],
+            "contributes": contributes
+        }))
+        .unwrap();
+        valid_slots(&manifest)
+    }
+
+    fn slot_is_valid(fields: Value) -> bool {
+        slots_are_valid(Some("code/main.js"), json!({"slots": [fields]}))
+    }
+
+    fn ranked_slot() -> Value {
+        json!({
+            "id": "review",
+            "title": "乐评",
+            "placement": "explore.rankings",
+            "template": "rankedList"
+        })
+    }
 
     // The Android WebView capability is runtime state, so the equality only
     // holds where that branch is compiled out.
@@ -862,18 +962,177 @@ mod tests {
 
     #[test]
     fn only_ranked_list_slots_accept_short_tab_labels() {
-        assert!(valid_slot_labels(&json!([{"template": "rankedList"}])));
-        assert!(valid_slot_labels(
-            &json!([{"template": "rankedList", "tabLabel": "乐评"}])
+        assert!(slot_is_valid(ranked_slot()));
+
+        let mut slot = ranked_slot();
+        slot["tabLabel"] = json!("乐评");
+        assert!(slot_is_valid(slot.clone()));
+        slot["tabLabel"] = json!("　");
+        assert!(!slot_is_valid(slot.clone()));
+        slot["tabLabel"] = json!("🎵".repeat(41));
+        assert!(!slot_is_valid(slot.clone()));
+        slot["tabLabel"] = json!("a\u{0}b");
+        assert!(!slot_is_valid(slot.clone()));
+        slot["tabLabel"] = Value::Null;
+        assert!(!slot_is_valid(slot));
+
+        let card = json!({
+            "id": "featured",
+            "title": "精选",
+            "placement": "explore.cards",
+            "template": "card",
+            "tabLabel": "乐评"
+        });
+        assert!(!slot_is_valid(card));
+    }
+
+    #[test]
+    fn slot_declarations_follow_the_shared_contract() {
+        assert!(slot_is_valid(json!({
+            "id": "featured",
+            "title": "精选",
+            "placement": "explore.cards",
+            "template": "card"
+        })));
+        assert!(slots_are_valid(None, json!({"slots": []})));
+        assert!(!slots_are_valid(Some("code/main.js"), json!({"slots": {}})));
+        assert!(!slots_are_valid(
+            Some("code/main.js"),
+            json!({"slots": [null]})
         ));
-        assert!(!valid_slot_labels(
-            &json!([{"template": "card", "tabLabel": "乐评"}])
+        assert!(!slots_are_valid(
+            Some("code/main.js"),
+            json!({"slots": ["featured"]})
         ));
-        assert!(!valid_slot_labels(
-            &json!([{"template": "rankedList", "tabLabel": "　"}])
+
+        let mut slot = ranked_slot();
+        assert!(slot.as_object_mut().unwrap().remove("id").is_some());
+        assert!(!slot_is_valid(slot));
+        let mut slot = ranked_slot();
+        assert!(slot.as_object_mut().unwrap().remove("title").is_some());
+        assert!(!slot_is_valid(slot));
+        let mut slot = ranked_slot();
+        slot["placement"] = json!("explore.recent");
+        assert!(!slot_is_valid(slot));
+        let mut slot = ranked_slot();
+        slot["template"] = json!("grid");
+        assert!(!slot_is_valid(slot));
+        let mut slot = ranked_slot();
+        slot["extra"] = json!(true);
+        assert!(!slot_is_valid(slot));
+
+        for id in ["", "Review", "1review", "review.x"] {
+            let mut slot = ranked_slot();
+            slot["id"] = json!(id);
+            assert!(!slot_is_valid(slot), "{id}");
+        }
+        let mut slot = ranked_slot();
+        slot["id"] = json!("a".repeat(64));
+        assert!(slot_is_valid(slot));
+        let mut slot = ranked_slot();
+        slot["id"] = json!("a".repeat(65));
+        assert!(!slot_is_valid(slot));
+
+        for title in ["", " ", "\u{0}"] {
+            let mut slot = ranked_slot();
+            slot["title"] = json!(title);
+            assert!(!slot_is_valid(slot), "{title:?}");
+        }
+        let mut slot = ranked_slot();
+        slot["title"] = json!("a".repeat(160));
+        assert!(slot_is_valid(slot));
+        let mut slot = ranked_slot();
+        slot["title"] = json!("a".repeat(161));
+        assert!(!slot_is_valid(slot));
+        let mut slot = ranked_slot();
+        slot["title"] = json!("乐".repeat(160));
+        assert!(slot_is_valid(slot));
+
+        assert!(!slot_is_valid(json!({
+            "id": "review",
+            "title": "乐评",
+            "placement": "explore.cards",
+            "template": "rankedList"
+        })));
+        assert!(!slot_is_valid(json!({
+            "id": "featured",
+            "title": "精选",
+            "placement": "explore.rankings",
+            "template": "card"
+        })));
+        assert!(!slots_are_valid(
+            Some("code/main.js"),
+            json!({"slots": [ranked_slot(), ranked_slot()]})
         ));
-        assert!(!valid_slot_labels(
-            &json!([{"template": "rankedList", "tabLabel": "🎵".repeat(41)}])
+    }
+
+    #[test]
+    fn slot_commands_resolve_against_local_commands() {
+        let mut slot = ranked_slot();
+        slot["command"] = json!("open-review");
+        assert!(slots_are_valid(
+            Some("code/main.js"),
+            json!({"commands": [{"id": "open-review"}], "slots": [slot.clone()]})
+        ));
+        assert!(!slots_are_valid(
+            Some("code/main.js"),
+            json!({"slots": [slot.clone()]})
+        ));
+        assert!(!slots_are_valid(
+            Some("code/main.js"),
+            json!({"commands": [{"id": "other"}], "slots": [slot.clone()]})
+        ));
+        assert!(!slots_are_valid(
+            Some("code/main.js"),
+            json!({"commands": {"id": "open-review"}, "slots": [slot.clone()]})
+        ));
+        slot["command"] = json!("Open");
+        assert!(!slots_are_valid(
+            Some("code/main.js"),
+            json!({"commands": [{"id": "Open"}], "slots": [slot.clone()]})
+        ));
+        slot["command"] = Value::Null;
+        assert!(!slots_are_valid(
+            Some("code/main.js"),
+            json!({"slots": [slot]})
+        ));
+    }
+
+    #[test]
+    fn slot_lists_are_limited_and_require_plugin_code() {
+        let slots = (0..50)
+            .map(|index| {
+                json!({
+                    "id": format!("slot-{index}"),
+                    "title": "条目",
+                    "placement": "explore.cards",
+                    "template": "card"
+                })
+            })
+            .collect::<Vec<_>>();
+        assert!(slots_are_valid(
+            Some("code/main.js"),
+            json!({"slots": slots.clone()})
+        ));
+        let mut too_many = slots;
+        too_many.push(json!({
+            "id": "slot-50",
+            "title": "条目",
+            "placement": "explore.cards",
+            "template": "card"
+        }));
+        assert!(!slots_are_valid(
+            Some("code/main.js"),
+            json!({"slots": too_many})
+        ));
+        assert!(!slots_are_valid(
+            None,
+            json!({"slots": [{
+                "id": "card",
+                "title": "条目",
+                "placement": "explore.cards",
+                "template": "card"
+            }]})
         ));
     }
 }

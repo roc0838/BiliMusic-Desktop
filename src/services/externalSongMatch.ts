@@ -12,12 +12,16 @@ export type SongCandidate = {
   partTitle?: string
   description?: string
   uploaderName?: string
+  uploaderId?: number
   durationSeconds?: number
   partCount?: number
   /** True only after fetching video detail, never inferred from search duration. */
   detailsVerified?: boolean
   playCount?: number
+  commentCount?: number
 }
+
+export type ImportRankingOptions = {uploaderAffinities?: ReadonlyMap<string, number>}
 
 export type ScoredSongCandidate = {
   candidate: SongCandidate
@@ -138,9 +142,9 @@ export function rankSongCandidates(song: ExternalSong, candidates: SongCandidate
   return {decision, margin, ranked, detailBvids}
 }
 
-/** Import ranking uses shared identities. Duration and popularity refine a
- * relevant result; neither can turn a different song/edition into a match. */
-export function rankImportSongCandidates(song: ExternalSong, candidates: SongCandidate[]) {
+/** Import ranking uses shared identities. Duration, engagement and uploader
+ * affinity refine candidates within the same title and artist evidence. */
+export function rankImportSongCandidates(song: ExternalSong, candidates: SongCandidate[], options?: ImportRankingOptions) {
   const source = recognizeSong(song)
   const artists = source.artists
   const unique = new Map<string, SongCandidate>()
@@ -177,37 +181,65 @@ export function rankImportSongCandidates(song: ExternalSong, candidates: SongCan
       // format is not evidence of a wrong song or a low-quality source.
       const capturePenalty = /录屏|屏幕录制|\bscreen\s*record/iu.test(title) ? 4 : /麦克风.{0,12}(?:现场收录|收音)|外放录制/iu.test(candidate.description || '') ? 1 : 0
       const plays = Number.isFinite(candidate.playCount) ? Math.max(0, candidate.playCount || 0) : 0
-      const popularityScore = Math.min(12, Math.log10(1 + plays) * 2)
-      const publicationScore = artistHits > 0 && /官方|\bofficial\b|\bMV\b|音乐录影带/iu.test(title) ? 2 : 0
+      const comments = Number.isFinite(candidate.commentCount) ? Math.max(0, candidate.commentCount || 0) : 0
+      const playScore = Math.min(8, Math.log10(1 + plays) * 1.35)
+      const commentScore = Math.min(4, Math.log10(1 + comments) * 1.15)
+      const popularityScore = playScore + commentScore
       const verified = candidate.detailsVerified === true && Number.isSafeInteger(candidate.cid) && (candidate.cid || 0) > 0
       const quotes = [...title.matchAll(/《([^《》]+)》|「([^「」]+)」|“([^“”]+)”/g)]
-      const quotedSongs = new Set(quotes.filter(match => !/(?:动画|動漫|动漫|番剧|电影|電影|电视剧|電視劇|游戏|遊戲|漫画|專輯|专辑)[\s:：]*$/u.test(title.slice(Math.max(0, (match.index || 0) - 12), match.index))).map(match => compact(match[1] || match[2] || match[3])))
+      const songQuotes = quotes.filter(match => !/(?:动画|動漫|动漫|番剧|电影|電影|电视剧|電視劇|游戏|遊戲|漫画|專輯|专辑)[\s:：]*$/u.test(title.slice(Math.max(0, (match.index || 0) - 12), match.index)))
+      const quotedSongs = new Set(songQuotes.map(match => compact(match[1] || match[2] || match[3])))
+      // A plain MV label next to a named work can describe a soundtrack edit.
+      const soundtrackContext = quotes.length > songQuotes.length && /主[题題]曲|片[头頭]曲|片尾曲|插曲/u.test(title)
+      const publicationScore = artistHits > 0 && (/官方|\bofficial\b/iu.test(title) || (!soundtrackContext && /\bMV\b|音乐录影带/iu.test(title))) ? 2 : 0
       const medley = quotedSongs.size > 1 || (/串烧|连唱|\b(?:medley|mashup)\b/iu.test(title) && !/串烧|连唱|\b(?:medley|mashup)\b/iu.test(song.title))
       const giantDurationConflict = delta !== undefined && delta > Math.max(45, duration * 0.3)
       const titleSize = Math.max(0, ...source.titles.map(t => compact(t).length))
       const strongIdentity = artistHits > 0 || (titleSize > 4 && delta !== undefined && delta <= Math.max(15, duration * 0.08))
       const shortClear = titleSize > 2 || identity.titles.some(actual => source.titles.some(t => compact(actual) === compact(t))) || /[《「“]/.test(title)
-      const score = Math.max(0, (exact ? 50 : 32) + artistScore + durationScore + popularityScore + publicationScore - capturePenalty - (versionConflict ? 70 : 0) - (giantDurationConflict ? 35 : 0) - (artistConflict ? 40 : 0))
+      const eligibleIdentity = exact && strongIdentity && shortClear
+      const identityConflict = versionConflict || artistConflict || giantDurationConflict || medley
+      const affinities = options?.uploaderAffinities
+      const uploaderAffinity = affinities?.get(`id:${candidate.uploaderId}`) ?? affinities?.get(`name:${compact(candidate.uploaderName || '')}`) ?? 0
+      const uploaderAffinityScore = eligibleIdentity && !identityConflict && uploaderAffinity > 0 ? Math.min(5, Math.log1p(uploaderAffinity) * 1.4) : 0
+      const score = Math.max(0, (exact ? 50 : 32) + artistScore + durationScore + popularityScore + publicationScore + uploaderAffinityScore - capturePenalty - (versionConflict ? 70 : 0) - (giantDurationConflict || medley ? 35 : 0) - (artistConflict ? 40 : 0))
       const reasons = [exact ? '曲名一致' : '曲名近似', artistHits ? '歌手相符' : '缺少歌手证据', ...(versionConflict ? ['版本不一致'] : []), ...(artistConflict ? ['歌手不一致'] : []), ...(giantDurationConflict ? ['时长差异较大'] : [])]
+      if (medley) reasons.push('串烧或多首歌曲')
+      if (uploaderAffinityScore > 0) reasons.push('偏好 UP 主')
+      if (commentScore >= 2.5) reasons.push('互动热度高')
       return [
         {
           candidate,
           score,
           titleEvidence,
           reasons,
-          automaticEligible: verified && exact && strongIdentity && shortClear && !versionConflict && !artistConflict && !medley && !giantDurationConflict,
-          possibleScoreAfterDetails: !verified && exact && !versionConflict ? 100 : 0,
+          automaticEligible: verified && eligibleIdentity && !identityConflict,
+          possibleScoreAfterDetails: !verified && exact && !versionConflict ? 101 : 0,
           durationDifference: delta,
           durationScore,
           capturePenalty,
           versionConflict,
-          popularityScore
+          identityConflict,
+          artistScore,
+          popularityScore,
+          commentScore,
+          uploaderAffinityScore
         }
       ]
     })
-    .sort((a, b) => Number(b.automaticEligible) - Number(a.automaticEligible) || b.score - a.score || (a.durationDifference ?? Infinity) - (b.durationDifference ?? Infinity) || a.candidate.bvid.localeCompare(b.candidate.bvid) || (a.candidate.cid || 0) - (b.candidate.cid || 0))
+    .sort(
+      (a, b) =>
+        Number(b.automaticEligible) - Number(a.automaticEligible) ||
+        Number(a.identityConflict) - Number(b.identityConflict) ||
+        Number(b.titleEvidence === 'exact') - Number(a.titleEvidence === 'exact') ||
+        b.artistScore - a.artistScore ||
+        b.score - a.score ||
+        (a.durationDifference ?? Infinity) - (b.durationDifference ?? Infinity) ||
+        a.candidate.bvid.localeCompare(b.candidate.bvid) ||
+        (a.candidate.cid || 0) - (b.candidate.cid || 0)
+    )
   const best = ranked[0],
-    margin = best ? best.score - (ranked[1]?.score || 0) : 0
+    margin = best ? Math.max(0, best.score - (ranked[1]?.score || 0)) : 0
   const unresolvedCompetitor = ranked.slice(1).some(c => !c.candidate.detailsVerified && c.possibleScoreAfterDetails > 0)
   const decision: 'automatic' | 'review' | 'missing' = !best ? 'missing' : best.automaticEligible && !unresolvedCompetitor ? 'automatic' : 'review'
   return {ranked, decision, margin}

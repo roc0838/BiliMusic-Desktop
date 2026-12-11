@@ -14,7 +14,7 @@ const fields = {
   item: ['playlistId', 'trackId', 'position'],
   favorite: ['trackId'],
   history: ['trackId', 'playedAt', 'resume'],
-  lyric: ['id', 'provider', 'providerLyricId', 'biasMs', 'manual']
+  lyric: ['id', 'provider', 'providerLyricId', 'biasMs', 'manual', 'biasSource']
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const maxSafeId = 9223372036854775807n
@@ -106,7 +106,7 @@ function validatePlaylistRecord(key, f) {
   if (!validPlaylistId(f.id) || typeof f.name !== 'string' || !f.name.trim() || key !== `playlist:${f.id}`) failSnapshot()
 }
 function validateLyricRecord(key, f) {
-  if (key !== `lyric:${f.id}` || !lyricProviders.includes(f.provider) || !Number.isSafeInteger(f.biasMs)) failSnapshot()
+  if (key !== `lyric:${f.id}` || !lyricProviders.includes(f.provider) || !Number.isSafeInteger(f.biasMs) || (Object.hasOwn(f, 'biasSource') && !['none', 'auto', 'manual'].includes(f.biasSource))) failSnapshot()
 }
 function validateItemRecord(key, f, records) {
   if (!validPlaylistId(f.playlistId) || key !== `item:${f.playlistId}|${f.trackId}` || !records[`playlist:${f.playlistId}`] || !Number.isSafeInteger(f.position) || f.position < 0) failSnapshot()

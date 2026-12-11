@@ -303,7 +303,7 @@ export async function fetchDaily(account: NeteaseAccount): Promise<NeteaseSong[]
 
 type Binding = {bvid: string; cid: number; mode: 'automatic' | 'manual'}
 
-const bindingKey = (accountId: string) => `bilimusic.neteaseCloud.bindings.${accountId}`
+const bindingKey = (accountId: string) => `neteaseCloud.bindings.${accountId}`
 
 export function readBindings(accountId: string): Record<string, Binding> {
   try {

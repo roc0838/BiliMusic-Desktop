@@ -1,0 +1,6 @@
+{
+  "kind": "changed",
+  "platforms": ["all"],
+  "summary": "社区交流迁至 QQ 2 群（1137265499）。应用内点击群入口会复制群号并尝试打开 QQ。",
+  "detail": "官网同步更新加群二维码并提供直达链接，GitHub Issue 自动回复也使用新群号。"
+}

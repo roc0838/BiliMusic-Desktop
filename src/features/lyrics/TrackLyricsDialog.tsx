@@ -57,9 +57,9 @@ export function TrackLyricsDialog({track, stored: currentSelection, onClose, onS
         if (applies()) setResults(rankLyricCandidates(found, title, artist, track.durationSeconds))
         return
       }
-      const result = await searchLyrics(title.trim(), artist.trim() || undefined, true)
+      const result = await searchLyrics(title.trim(), artist.trim() || undefined, true, undefined, {durationSeconds: track.durationSeconds})
       if (applies()) {
-        setResults(rankLyricCandidates(result.candidates, title, artist, track.durationSeconds))
+        setResults(result.candidates)
         setSearchWarning(result.warning || '')
       }
     } catch (cause) {

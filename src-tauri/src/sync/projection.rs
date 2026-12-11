@@ -348,11 +348,11 @@ pub fn complete_matched_metadata(delta: &mut Facts, after: &Facts) -> Result<(),
         {
             continue;
         }
-        for field in MATCH_METADATA
-            .into_iter()
-            .map(|f| (&track, f))
-            .chain([(&entity, "manual"), (&entity, "biasMs")])
-        {
+        for field in MATCH_METADATA.into_iter().map(|f| (&track, f)).chain([
+            (&entity, "manual"),
+            (&entity, "biasMs"),
+            (&entity, "biasSource"),
+        ]) {
             let key = causal::key(field.0, field.1);
             delta.insert(
                 key.clone(),
@@ -362,8 +362,8 @@ pub fn complete_matched_metadata(delta: &mut Facts, after: &Facts) -> Result<(),
     }
     Ok(())
 }
-/// Both halves of a lyric selection use the same causal operation, even if
-/// only its ID changed. No new wire fields or per-song timestamps are needed.
+/// Publish the selection and its timing reset together. A timing edit also
+/// publishes the offset and its provenance under one causal operation.
 pub fn complete_lyric_selection(delta: &mut Facts, after: &Facts) -> Result<(), String> {
     let entities: BTreeSet<String> = delta
         .keys()
@@ -371,7 +371,11 @@ pub fn complete_lyric_selection(delta: &mut Facts, after: &Facts) -> Result<(), 
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .filter(|(entity, field)| {
-            entity.starts_with("lyric:") && matches!(field.as_str(), "provider" | "providerLyricId")
+            entity.starts_with("lyric:")
+                && matches!(
+                    field.as_str(),
+                    "provider" | "providerLyricId" | "biasMs" | "biasSource"
+                )
         })
         .map(|(entity, _)| entity)
         .collect();
@@ -379,7 +383,18 @@ pub fn complete_lyric_selection(delta: &mut Facts, after: &Facts) -> Result<(), 
         if after.get(&causal::key(&entity, "__present")) != Some(&Cell::Value(true.into())) {
             continue;
         }
-        for field in ["provider", "providerLyricId"] {
+        let selection_changed = ["provider", "providerLyricId"]
+            .into_iter()
+            .any(|field| delta.contains_key(&causal::key(&entity, field)));
+        let fields: &[&str] =
+            if selection_changed && after.contains_key(&causal::key(&entity, "biasMs")) {
+                &["provider", "providerLyricId", "biasMs", "biasSource"]
+            } else if selection_changed {
+                &["provider", "providerLyricId"]
+            } else {
+                &["biasMs", "biasSource"]
+            };
+        for field in fields {
             let key = causal::key(&entity, field);
             delta.insert(
                 key.clone(),
@@ -477,6 +492,13 @@ pub fn rows(doc: &Document) -> Result<BTreeMap<String, BTreeMap<String, Value>>,
     {
         let provider = doc.registers.get(&causal::key(entity, "provider"));
         let id = doc.registers.get(&causal::key(entity, "providerLyricId"));
+        let bias = doc.registers.get(&causal::key(entity, "biasMs"));
+        let mut chosen_bias = bias.and_then(|register| {
+            register
+                .values
+                .iter()
+                .find(|candidate| matches!(candidate.cell, Cell::Value(_)))
+        });
         if let (Some(provider), Some(id)) = (provider, id)
             && let Some((p, i)) = id.values.iter().find_map(|i| {
                 provider
@@ -513,10 +535,14 @@ pub fn rows(doc: &Document) -> Result<BTreeMap<String, BTreeMap<String, Value>>,
                     .find(|v| v.dot == i.dot)
                     .map(|v| v.cell.clone())
             };
-            for field in ["manual", "biasMs"] {
-                if let Some(cell) = select(entity, field) {
-                    apply_cell(fields, field, cell);
-                }
+            if let Some(cell) = select(entity, "manual") {
+                apply_cell(fields, "manual", cell);
+            }
+            if let Some(bias) = bias
+                && bias.values.iter().all(|v| dot_is_selection(&v.dot))
+                && let Some(candidate) = bias.values.iter().find(|v| v.dot == i.dot)
+            {
+                chosen_bias = Some(candidate);
             }
             let cells = MATCH_METADATA
                 .into_iter()
@@ -525,6 +551,18 @@ pub fn rows(doc: &Document) -> Result<BTreeMap<String, BTreeMap<String, Value>>,
             if !cells.is_empty() {
                 matched.push((track, cells));
             }
+        }
+        if let Some(bias) = chosen_bias {
+            apply_cell(fields, "biasMs", bias.cell.clone());
+            let source = doc
+                .registers
+                .get(&causal::key(entity, "biasSource"))
+                .and_then(|register| register.values.iter().find(|v| v.dot == bias.dot));
+            apply_cell(
+                fields,
+                "biasSource",
+                source.map_or(Cell::Missing, |v| v.cell.clone()),
+            );
         }
     }
     for (entity, cells) in matched {
@@ -676,6 +714,52 @@ mod selection_tests {
         .map(|(f, v)| (causal::key("lyric:bilibili:BV1tZuKzgENQ:1", f), v))
         .collect()
     }
+    #[test]
+    fn concurrent_lyric_offsets_keep_their_source_and_legacy_writes_clear_it() {
+        let entity = "lyric:bilibili:BV1tZuKzgENQ:1";
+        let bias = causal::key(entity, "biasMs");
+        let source = causal::key(entity, "biasSource");
+        let mut initial = selection("qq", "101");
+        initial.insert(bias.clone(), Cell::Value(0.into()));
+        let write = |doc: &mut Document, actor: &str, before: &Facts, after: &Facts| {
+            let batch = doc
+                .make_observed_batch(
+                    actor,
+                    delta(before, after, Domain::Library).unwrap(),
+                    &doc.registers,
+                )
+                .unwrap()
+                .unwrap();
+            doc.apply(&batch).unwrap();
+        };
+        let actor_a = "00000000-0000-4000-8000-000000000002";
+        let actor_b = "00000000-0000-4000-8000-000000000003";
+        let mut a = Document::empty(scope());
+        write(&mut a, actor_a, &Facts::new(), &initial);
+        let mut b = a.clone();
+        let mut auto = initial.clone();
+        auto.insert(bias.clone(), Cell::Value(450.into()));
+        auto.insert(source.clone(), Cell::Value("auto".into()));
+        let mut manual = initial.clone();
+        manual.insert(source, Cell::Value("manual".into()));
+        write(&mut a, actor_a, &initial, &auto);
+        write(&mut b, actor_b, &initial, &manual);
+        a.join(&b).unwrap();
+        let row = &rows(&a).unwrap()[entity];
+        assert!(
+            row["biasMs"] == 450 && row["biasSource"] == "auto"
+                || row["biasMs"] == 0 && row["biasSource"] == "manual"
+        );
+        let legacy = a
+            .make_batch(actor_b, Facts::from([(bias, Cell::Value(700.into()))]))
+            .unwrap()
+            .unwrap();
+        a.apply(&legacy).unwrap();
+        let row = &rows(&a).unwrap()[entity];
+        assert_eq!(row["biasMs"], 700);
+        assert!(!row.contains_key("biasSource"));
+    }
+
     #[test]
     fn matched_lyrics_and_album_art_stay_together_on_concurrent_v2_edits() {
         let id = "bilibili:BV1tZuKzgENQ:1";

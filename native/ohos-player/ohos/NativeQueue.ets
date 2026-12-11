@@ -25,7 +25,7 @@ export class NativeQueue {
   private entryOrder: string[] = [];
   private playNext: PlayNextEntry[] = [];
   private consumedNext: Map<string, number> = new Map();
-  private repeatMode: string = 'off';
+  private repeatMode: string = 'all';
   private shuffled: boolean = false;
   private autoResume: boolean = true;
   private threshold: number = 0;

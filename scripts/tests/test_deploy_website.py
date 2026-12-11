@@ -12,6 +12,12 @@ import deploy_website as website
 
 
 class WebsiteCodeTests(unittest.TestCase):
+    def test_catalog_data_is_allowed_in_the_deployment_archive(self):
+        for name in ('music-lexicon-catalog.mjs', 'music-lexicon-characters.json',
+                     'data/music-lexicon/artist-songs.idx.json', 'data/music-lexicon/artist-songs.dat'):
+            self.assertTrue(website.code_path(name), name)
+        self.assertFalse(website.code_path('data/music-lexicon/extra.json'))
+
     def test_fingerprint_is_independent_of_entry_order(self):
         files = {'public/index.html': b'html', 'server.mjs': b'code'}
         fingerprint = website.website_code_fingerprint(files)

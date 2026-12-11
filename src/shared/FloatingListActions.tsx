@@ -19,9 +19,8 @@ export function FloatingListActions({label, status, children}: {readonly label: 
         <div className="floating-list-action-group" data-wrap={actions.length >= 6 ? '' : undefined} role="group" aria-label={label}>
           {actions}
         </div>
-        <aside className="floating-list-action-status" ref={setStatusTarget}>
-          {status && <span role="status">{status}</span>}
-        </aside>
+        <aside className="floating-list-action-status" ref={setStatusTarget} />
+        {statusTarget && status && createPortal(<span role="status">{status}</span>, statusTarget)}
       </div>
     </StatusTarget.Provider>
   )

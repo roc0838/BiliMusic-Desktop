@@ -1,0 +1,5 @@
+{
+  "kind": "internal",
+  "platforms": ["all"],
+  "summary": "Gitee 附件空间不足时，发布前自动清理旧发行版中已无引用的附件，并保留线上和候选版本所需文件。"
+}

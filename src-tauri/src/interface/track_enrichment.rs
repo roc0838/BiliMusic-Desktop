@@ -3,7 +3,7 @@ use super::error::CommandError;
 #[cfg(any(desktop, target_os = "ios", target_os = "android", target_env = "ohos"))]
 use crate::infrastructure::database::Database;
 use crate::infrastructure::repositories::{
-    library::{LibraryRepository, MetadataPatch, TrackInput, TrackRecord},
+    library::{LibraryRepository, MetadataOverrideSource, MetadataPatch, TrackInput, TrackRecord},
     lyrics::{LyricsRepository, SaveLyricsInput, StoredLyrics},
 };
 use serde::{Deserialize, Serialize};
@@ -78,13 +78,15 @@ pub(super) fn apply_song_fields(
     apply_metadata: bool,
     apply_lyrics: bool,
 ) -> Result<EnrichedTrack, CommandError> {
-    use super::batch_matching::{has_override, protected_lyrics, validate_metadata};
+    use super::batch_matching::{protected_lyrics, validate_metadata};
 
     let id = &input.id;
     let existing = LibraryRepository::get(library, id).map_err(CommandError::database)?;
     let selection = LyricsRepository::get(library, id).map_err(CommandError::database)?;
-    let apply_metadata =
-        apply_metadata && !has_override(library, id).map_err(CommandError::database)?;
+    let apply_metadata = apply_metadata
+        && LibraryRepository::metadata_overrides(library, id)
+            .map_err(CommandError::database)?
+            .is_none();
     let apply_lyrics = apply_lyrics && !selection.as_ref().is_some_and(protected_lyrics);
     if existing.is_none() {
         LibraryRepository::upsert_source(library, input).map_err(CommandError::database)?;
@@ -107,7 +109,11 @@ pub(super) fn apply_song_fields(
         })
         .filter(|patch| validate_metadata(patch).is_ok());
     let track = if let Some(metadata) = &metadata {
-        LibraryRepository::update_metadata(library, id, metadata).map_err(CommandError::database)?
+        LibraryRepository::write_metadata(library, id, metadata, MetadataOverrideSource::Auto)
+            .map_err(CommandError::database)?;
+        LibraryRepository::get(library, id)
+            .map_err(CommandError::database)?
+            .ok_or_else(|| CommandError::validation("曲目未写入曲库"))?
     } else if let Some(track) = existing {
         track
     } else {

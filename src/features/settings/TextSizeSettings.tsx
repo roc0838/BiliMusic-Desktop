@@ -19,10 +19,10 @@ export function TextSizeSettings({large = false}: Readonly<{large?: boolean}>) {
   }
 
   return (
-    <SettingsDisclosure className={large ? 'text-size-setting text-size-setting-large' : 'text-size-setting'} enlarged={enlarged} summaryFocus={large ? 'settings-text-scale-disclosure' : undefined} icon={<Type aria-hidden="true" />} title="文字大小" description={`当前 ${percent}%`}>
+    <SettingsDisclosure className={large ? 'text-size-setting text-size-setting-large large-appearance-disclosure' : 'text-size-setting'} enlarged={enlarged} summaryFocus={large ? 'settings-text-scale-disclosure' : undefined} icon={<Type aria-hidden="true" />} title="文字大小" description={`当前 ${percent}%`}>
       <div className="text-size-controls">
         <input
-          className="text-size-slider"
+          className="text-size-slider settings-range-slider"
           data-focus="settings-text-scale"
           type="range"
           min={TEXT_SCALE_MIN}

@@ -9,13 +9,12 @@ use crate::domain::source_title::{SeasonSummary, SourceTitleContext};
 use crate::infrastructure::{
     database::Database,
     diagnostics::{Area, Engine, Outcome, Source, Step, Trace},
-    media_proxy::MediaProxy,
     providers::bilibili::{BilibiliProvider, VideoParts},
     repositories::library::{LibraryRepository, TrackInput},
 };
 use crate::interface::commands::{library_record_play, validate_track};
 use crate::interface::error::CommandError;
-use crate::interface::playback::{compatible_playback_plan, track_playback_plan};
+use crate::interface::playback::native_playback_plan;
 use serde_json::{Value, json};
 use tauri::Manager;
 
@@ -259,7 +258,7 @@ pub(crate) async fn resolve(app: &tauri::AppHandle, payload: Value) -> Result<Va
 pub(crate) async fn resolve_with_guard(
     app: &tauri::AppHandle,
     payload: Value,
-    current: impl Fn() -> bool,
+    current: impl Fn() -> bool + Sync,
 ) -> Result<Value, CommandError> {
     let mut trace = None;
     let result = tokio::time::timeout(
@@ -282,7 +281,7 @@ pub(crate) async fn resolve_with_guard(
 async fn resolve_inner(
     app: &tauri::AppHandle,
     payload: Value,
-    current: impl Fn() -> bool,
+    current: impl Fn() -> bool + Sync,
     diagnostic: &mut Option<Trace>,
 ) -> Result<Value, CommandError> {
     let expected_session = payload["accountSession"].as_str();
@@ -330,6 +329,7 @@ async fn resolve_inner(
                 Ok(VideoParts {
                     access: None,
                     play_count: None,
+                    comment_count: None,
                     published_at: track["publishedAt"].as_u64(),
                     bvid: bvid.to_owned(),
                     aid,
@@ -504,30 +504,20 @@ async fn resolve_inner(
     trace.event.cid = u64::try_from(stored.cid).ok();
     trace.emit(Step::TrackRecord, Outcome::Succeeded, None);
     trace.emit(Step::Source, Outcome::Started, None);
-    let plan = if cfg!(target_os = "android")
+    let compatible = cfg!(target_os = "android")
         && refresh
         && offline != Some(true)
-        && payload["compatibleAudio"] == true
-    {
-        compatible_playback_plan(
-            app.state::<Database>(),
-            app.state::<BilibiliProvider>(),
-            app.state::<MediaProxy>(),
-            stored.id.clone(),
-        )
-        .await
-    } else {
-        track_playback_plan(
-            app.state::<Database>(),
-            app.state::<BilibiliProvider>(),
-            app.state::<MediaProxy>(),
-            stored.id.clone(),
-            Some(refresh),
-            None,
-            offline,
-        )
-        .await
-    };
+        && payload["compatibleAudio"] == true;
+    let plan = native_playback_plan(
+        app,
+        stored.id.clone(),
+        refresh,
+        offline.unwrap_or(false),
+        compatible,
+        &current,
+        expected_session,
+    )
+    .await;
     let _gate = sync.account_gate.lock().await;
     validate_scope(app, Some(&profile), expected_session, &current)?;
     let plan = match plan {

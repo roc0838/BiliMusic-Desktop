@@ -142,7 +142,8 @@ pub fn parse(manifest: &str, backup: &str) -> Result<(Manifest, Library), String
     {
         return Err("备份文件校验失败，文件可能已损坏或修改".into());
     }
-    let data: Library = serde_json::from_str(backup).map_err(|_| "资料备份格式无效")?;
+    let mut data: Library = serde_json::from_str(backup).map_err(|_| "资料备份格式无效")?;
+    data.infer_legacy_lyric_bias_sources();
     data.validate()?;
     if manifest.counts != data.counts() {
         return Err("备份清单与资料数量不一致".into());

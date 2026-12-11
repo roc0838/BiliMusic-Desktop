@@ -7,6 +7,7 @@ import {startListeningStatistics} from '../features/player/listeningStatistics'
 import {installAccountQueryScope} from '../services/queryKeys'
 import {startCloudSync} from '../features/sync/librarySync'
 import {startUpdateChecks} from '../services/updates'
+import {startMusicLexiconChecks} from '../services/musicLexicon'
 import {startFeedbackUpdateChecks} from '../services/feedbackUpdates'
 import {installPluginMaintenance} from '../services/pluginRegistry'
 import {installExtensionHost} from '../features/plugins/host'
@@ -18,6 +19,7 @@ export function installMainWindowRuntime(client: QueryClient) {
     installAccountQueryScope(client),
     installLocalPlayback(client),
     startUpdateChecks(),
+    startMusicLexiconChecks(),
     startFeedbackUpdateChecks(),
     installSafeAreaPlugins(),
     installPluginMaintenance(),

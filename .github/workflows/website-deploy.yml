@@ -18,6 +18,23 @@ on:
         description: Deploy even when the code fingerprint matches
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      revision:
+        description: Main branch revision to deploy
+        type: string
+        required: true
+    secrets:
+      RELEASE_SSH_PRIVATE_KEY:
+        required: false
+      RELEASE_SSH_HOST:
+        required: false
+      RELEASE_SSH_USER:
+        required: false
+      RELEASE_SSH_KNOWN_HOSTS:
+        required: false
+      RELEASE_SITE_ROOT:
+        required: false
 permissions: { contents: read }
 concurrency: { group: bilimusic-website-deploy, cancel-in-progress: false }
 jobs:
@@ -27,6 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.revision || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
@@ -47,6 +65,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.revision || github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:

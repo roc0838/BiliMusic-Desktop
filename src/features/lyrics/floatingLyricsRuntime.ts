@@ -1,7 +1,7 @@
 import {invoke} from '@tauri-apps/api/core'
 import {listen} from '@tauri-apps/api/event'
 import {lyricDisplayText} from '../../domain/lyricDisplay'
-import {storedLyricLines, systemLrc, floatingTimeline} from '../../domain/lyricTimeline'
+import {storedLyricLines, systemLrc, floatingTimeline, lyricAt} from '../../domain/lyricTimeline'
 import {parseLrc} from '../../domain/lrc'
 import {lyricsWereCleared, type LyricLine, type StoredLyrics} from '../../domain/lyrics'
 import {accountEpoch} from '../../services/accountScope'
@@ -13,6 +13,43 @@ import {readSubtitlePreference} from '../../services/subtitlePreference'
 import {useThemeStore} from '../../services/theme'
 import {usePlayerStore, playbackClock, nativeLyricPlaybackSession} from '../player/playerStore'
 import {subtitleScope, useSubtitleState} from './useBiliSubtitles'
+
+const NATIVE_WINDOW_THRESHOLD = 400
+const NATIVE_WINDOW_SIZE = 300
+const NATIVE_WINDOW_EDGE = 30
+const NATIVE_PAYLOAD_BYTES = 28_000
+type NativeWindow = {start: number; end: number; anchor: number}
+
+const displayLine = (line: LyricLine) => ({...line, text: lyricDisplayText(line.text), words: line.words?.map(word => ({...word, text: lyricDisplayText(word.text)}))})
+
+function nativeWindowNeedsRefresh(range: NativeWindow | undefined, index: number, count: number) {
+  if (!range) return true
+  const {start, end, anchor} = range
+  const left = start > 0 ? Math.min(NATIVE_WINDOW_EDGE, anchor - start) : 0
+  const right = end < count ? Math.min(NATIVE_WINDOW_EDGE, Math.floor((end - 1 - anchor) / 2)) : 0
+  return index < start + left || index >= end - right
+}
+
+function nativeUpdate(frame: FloatingFrame, lines: LyricLine[], session: string | undefined, cleared: boolean) {
+  if (isIOS) return {action: 'update', id: frame.id, lines: lines.map(({timeMs, endTimeMs, text}) => ({timeMs, endTimeMs, text})), biasMs: frame.biasMs, subtitles: frame.subtitles}
+  return {action: 'update', session, ...frame, lines, cleared, lrc: systemLrc(lines, frame.biasMs)}
+}
+
+function windowedNativeUpdate(frame: FloatingFrame, anchor: number, session: string | undefined, cleared: boolean) {
+  const encoder = new TextEncoder()
+  for (let size = NATIVE_WINDOW_SIZE; ; size = Math.floor(size / 2)) {
+    const first = Math.max(0, Math.min(anchor - Math.min(60, Math.floor(size / 4)), frame.lines.length - size))
+    // Android alternates the two overlay slots by index parity.
+    let start = first - (first % 2)
+    if (size === 1) start = anchor
+    else if (anchor >= start + size) start += 2
+    const end = Math.min(frame.lines.length, start + size)
+    const message = nativeUpdate(frame, frame.lines.slice(start, end).map(displayLine), session, cleared)
+    // Budget UTF-8 bytes, including Android's second copy in LRC form. Keep
+    // an individual oversized cue intact if it cannot fit by itself.
+    if (size === 1 || encoder.encode(JSON.stringify(message)).byteLength <= NATIVE_PAYLOAD_BYTES) return {message, range: {start, end, anchor}}
+  }
+}
 
 export function startFloatingLyrics() {
   if (!inDesktopShell) return
@@ -40,6 +77,8 @@ export function startFloatingLyrics() {
   let displaySource: LyricLine[] | undefined,
     displayLines: LyricLine[] = [],
     timelineRevision = 0
+  let nativeWindow: NativeWindow | undefined,
+    nativeBiasMs = 0
   const currentKey = () => {
     const id = usePlayerStore.getState().current?.id || ''
     return `${accountEpoch()}:${id}:${isAndroid ? (nativeLyricPlaybackSession(id) ?? '') : ''}`
@@ -55,10 +94,12 @@ export function startFloatingLyrics() {
       style = useFloatingPreferences.getState()
     const captions = useSubtitleState.getState()
     const sourceTimeline = floatingTimeline(lines, stored?.biasMs || 0, subtitleScope(current?.source), captions)
+    const windowed = isMobile && sourceTimeline.lines.length > NATIVE_WINDOW_THRESHOLD
     if (sourceTimeline.lines !== displaySource) {
       displaySource = sourceTimeline.lines
       timelineRevision++
-      displayLines = displaySource.map(line => ({...line, text: lyricDisplayText(line.text), words: line.words?.map(word => ({...word, text: lyricDisplayText(word.text)}))}))
+      nativeWindow = undefined
+      displayLines = windowed ? displaySource : displaySource.map(displayLine)
     }
     const timeline = {...sourceTimeline, lines: displayLines}
     const frame: FloatingFrame = {
@@ -85,16 +126,20 @@ export function startFloatingLyrics() {
       // publish a resolved timeline for the same playing session from the WebView.
       const cleared = lyricsWereCleared(stored) && !frame.lines.length
       if (isAndroid && (!session || (!frame.lines.length && !cleared))) return
-      const signature = JSON.stringify([session, frame.id, frame.title, timelineRevision, frame.biasMs, frame.subtitles, cleared, useFloatingPreferences.getState().fontSize])
-      if (signature === lastNative) return
+      nativeBiasMs = frame.biasMs
+      const signature = JSON.stringify([session, frame.id, frame.title, timelineRevision, frame.biasMs, frame.subtitles, cleared, style.fontSize])
+      const index = windowed ? Math.max(0, lyricAt(frame.lines, frame.position * 1000 - frame.biasMs)) : 0
+      const refreshWindow = windowed && nativeWindowNeedsRefresh(nativeWindow, index, frame.lines.length)
+      if (signature === lastNative && !refreshWindow) return
       lastNative = signature
       pending = true
       try {
-        if (isIOS) {
-          const lines = frame.lines.map(({timeMs, endTimeMs, text}) => ({timeMs, endTimeMs, text}))
-          await nativeLyrics({action: 'update', id: frame.id, lines, biasMs: frame.biasMs, subtitles: frame.subtitles})
+        if (windowed) {
+          const update = windowedNativeUpdate(frame, refreshWindow ? index : nativeWindow!.anchor, session, cleared)
+          nativeWindow = update.range
+          await nativeLyrics(update.message)
         } else {
-          await nativeLyrics({action: 'update', session, ...frame, cleared, lrc: systemLrc(frame.lines, frame.biasMs)})
+          await nativeLyrics(nativeUpdate(frame, frame.lines, session, cleared))
         }
       } catch {
         if (signature === lastNative) lastNative = ''
@@ -156,10 +201,16 @@ export function startFloatingLyrics() {
     lines = parseLrc(saved.rawText).length ? storedLyricLines(saved) : []
     void publish()
   }
+  const refreshNativeWindow = () => {
+    if (!isMobile || !displaySource || displaySource.length <= NATIVE_WINDOW_THRESHOLD) return
+    const index = Math.max(0, lyricAt(displaySource, playbackClock() * 1000 - nativeBiasMs))
+    if (!lastNative || nativeWindowNeedsRefresh(nativeWindow, index, displaySource.length)) void publish()
+  }
   stop.push(
     usePlayerStore.subscribe((state, previous) => {
       if (currentKey() !== trackKey) void load()
       else if (state.current?.title !== previous.current?.title || state.current?.artist !== previous.current?.artist || (isIOS && state.status === 'playing' && previous.status !== 'playing') || (!isMobile && (state.status !== previous.status || state.rate !== previous.rate))) void publish()
+      else if (state.progressSeconds !== previous.progressSeconds) refreshNativeWindow()
     })
   )
   type NativeStyle = Partial<Pick<FloatingPreferences, 'fontSize' | 'locked' | 'language'>>
@@ -222,6 +273,7 @@ export function startFloatingLyrics() {
   )
   onWindow('bilimusic-lyrics-updated', updated)
   onWindow('bilimusic-lyric-bias', updated)
+  if (isMobile) onWindow('bilimusic-playback-reconciled', refreshNativeWindow)
   onWindow('bilimusic-floating-style', event => {
     preferenceRequest++
     applyNativeStyle((event as CustomEvent<NativeStyle>).detail)

@@ -271,6 +271,21 @@ test('short lyric windows prioritize the current line and budget room for transl
   assert.equal(lyricRowCount(400, true), 5)
   assert.equal(lyricRowCount(600, false), 7)
 })
+test('full-stage lyrics budget rows for the larger type and center wrapped boundary lines', () => {
+  assert.equal(lyricRowCount(150, false, 40), 1)
+  assert.equal(lyricRowCount(240, false, 40), 3)
+  assert.equal(lyricRowCount(240, true, 40), 1)
+  assert.equal(lyricRowCount(520, true, 40), 5)
+  assert.equal(lyricRowCount(520, true, 48), 3)
+  const viewport = 444
+  const nominalRow = (viewport - 12) / 3
+  const inset = (viewport - nominalRow) / 2
+  const wrappedHeight = 180
+  const finalOffset = inset + wrappedHeight + 6 + nominalRow + 6
+  const scrollHeight = finalOffset + wrappedHeight + inset
+  assert.equal(centeredLyricScroll(inset, wrappedHeight, viewport, scrollHeight), (wrappedHeight - nominalRow) / 2)
+  assert.equal(centeredLyricScroll(finalOffset, wrappedHeight, viewport, scrollHeight), finalOffset + wrappedHeight / 2 - viewport / 2)
+})
 test('old car WebViews can place the lyric viewport and pad the first and final lines', async () => {
   const css = await readFile('src/large-screen/large-screen.css', 'utf8')
   const legacyRules = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/[^{}]{0,10000}:is\([^{}]{0,10000}\{[^{}]{0,10000}\}/g, '')

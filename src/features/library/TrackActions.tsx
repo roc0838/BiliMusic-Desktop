@@ -8,7 +8,7 @@ import {useVisibilityRules} from '../../services/contentVisibility'
 import {accountQueryKey} from '../../services/queryKeys'
 import {useQueryClient} from '@tanstack/react-query'
 import {ExtensionCommands} from '../plugins/Contributions'
-import {Captions, Download, FileText, FolderPlus, ListMusic, ListVideo, Pencil, Play, RefreshCw, Trash2} from '../../shared/icons'
+import {Captions, Download, FileText, FolderPlus, ListChecks, ListMusic, ListVideo, Pencil, Play, RefreshCw, Sparkles, Trash2} from '../../shared/icons'
 import {useEffect, useLayoutEffect, useRef, useState} from 'react'
 import {createPortal} from 'react-dom'
 import type {Track} from '../../domain/track'
@@ -23,6 +23,7 @@ import {MetadataDialog} from './MetadataDialog'
 import {PlaylistPicker} from './PlaylistPicker'
 import {prepareEditableTrack} from './editableTrack'
 import {chooseTrackPlaylist, useTrackActions} from './trackActionStore'
+import {useTrackAutoMatch} from './useTrackAutoMatch'
 
 export {PlaylistButton, TrackMenuButton} from './TrackMenuButton'
 export function TrackActionsHost() {
@@ -89,6 +90,7 @@ export function TrackActionsHost() {
     void client.invalidateQueries({queryKey: accountQueryKey('home-recent')})
     void client.invalidateQueries({queryKey: accountQueryKey('playlists')})
   }
+  const autoMatch = useTrackAutoMatch(refresh)
   const edit = async (track: Track, lyrics = false, requireSingle = false) => {
     const epoch = accountEpoch(),
       request = ++editRequest.current
@@ -142,12 +144,24 @@ export function TrackActionsHost() {
                 return
               }
               event.preventDefault()
-              const buttons = [...element.current!.querySelectorAll('button')]
+              const buttons = [...element.current!.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
               const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
               buttons[(index + (event.key === 'ArrowDown' ? 1 : buttons.length - 1)) % buttons.length]?.focus()
             }}
           >
             <small>{menu.track.title}</small>
+            {menu.startSelection && (
+              <button
+                role="menuitem"
+                onClick={() => {
+                  closeMenu()
+                  menu.startSelection?.()
+                }}
+              >
+                <ListChecks size={17} />
+                多选
+              </button>
+            )}
             {menu.removeDownload && (
               <button
                 role="menuitem"
@@ -187,7 +201,7 @@ export function TrackActionsHost() {
                 }}
               >
                 <ListVideo size={15} />
-                {menu.linkedVideo ? '查看分 P' : '查看选集'}
+                {menu.linkedVideo ? '查看分 P' : '查看分集'}
               </button>
             )}
             {menu.replaceVideo && (
@@ -254,6 +268,20 @@ export function TrackActionsHost() {
                 匹配或更换歌词
               </button>
             )}
+            {!menu.linkedVideo?.multipart && (
+              <button
+                type="button"
+                role="menuitem"
+                disabled={offlineUnavailable(menu.track, offline) || Boolean(menu.linkedVideo && menu.track.sourceExpired) || autoMatch.matching.has(menu.track.id)}
+                onClick={() => {
+                  closeMenu()
+                  void autoMatch.run(menu.track)
+                }}
+              >
+                <Sparkles size={15} />
+                自动匹配
+              </button>
+            )}
             {menu.linkedVideo && (
               <button
                 role="menuitem"
@@ -315,6 +343,11 @@ export function TrackActionsHost() {
       {error && (
         <button className="library-toast" aria-live="assertive" onClick={() => setError('')}>
           {error}
+        </button>
+      )}
+      {autoMatch.notice && (
+        <button type="button" className="library-toast track-auto-match-toast" aria-label={autoMatch.notice.message} data-tone={autoMatch.notice.tone} onClick={autoMatch.dismiss}>
+          <span role={autoMatch.notice.tone === 'error' ? 'alert' : 'status'}>{autoMatch.notice.message}</span>
         </button>
       )}
     </>,

@@ -60,10 +60,10 @@ test('unmounting during a refresh cannot restart the next song or write stale er
   await Promise.resolve()
   recovery.dispose()
   reject(Error('offline'))
-  assert.equal(await pending, false)
+  assert.equal(await pending, undefined)
   assert.deepEqual(calls, [true, 'refresh'])
   assert.deepEqual(errors, [])
-  assert.equal(await recovery.recover(true), false)
+  assert.equal(await recovery.recover(true), undefined)
 })
 test('failed refresh remains retryable; sustained healthy playback replenishes the budget', async () => {
   let fail = true
@@ -84,11 +84,11 @@ test('a disposed or superseded source refresh cannot restart the video', async (
   const disposed = setup()
   const pending = disposed.recovery.recover()
   disposed.recovery.dispose()
-  assert.equal(await pending, false)
+  assert.equal(await pending, undefined)
   assert.deepEqual(disposed.calls, [true])
 
   const stale = setup(async () => false)
-  assert.equal(await stale.recovery.recover(), false)
+  assert.equal(await stale.recovery.recover(), undefined)
   assert.deepEqual(stale.calls, [true, 'refresh', false])
   assert.deepEqual(stale.errors, [])
 })

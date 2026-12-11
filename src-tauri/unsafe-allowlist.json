@@ -8,5 +8,7 @@
   "plugin_runtime/page.rs": "Main-thread AppKit clipping of retained NSViews and Win32 WebView clipping with region ownership transferred only after SetWindowRgn succeeds",
   "plugin_runtime/process_limits.rs": "Worker-only libc and Win32 calls tighten resource limits before reading plugin code and stop initialization if the limits cannot be applied",
   "window_lifecycle.rs": "macOS NSWindow corner-radius call through objc2",
-  "windows_taskbar.rs": "Win32 taskbar thumbnail and subclass FFI"
+  "windows_taskbar.rs": "Win32 taskbar toolbar and main window subclass FFI",
+  "windows_taskbar/graphics.rs": "Win32 GDI bitmaps and playback button icons",
+  "windows_taskbar/proxy.rs": "Win32 taskbar-only proxy window, thumbnail and subclass FFI"
 }

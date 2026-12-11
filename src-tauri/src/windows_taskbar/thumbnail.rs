@@ -1,4 +1,7 @@
-use image::DynamicImage;
+use image::{DynamicImage, ImageReader, Limits};
+use std::{io::Cursor, time::Duration};
+
+const ARTWORK_LIMIT: usize = 4 * 1024 * 1024;
 
 pub(super) fn render(
     max_width: u32,
@@ -41,6 +44,50 @@ pub(super) fn render(
         }
     }
     Some((side, pixels))
+}
+
+pub(super) async fn fetch_artwork(raw_url: &str) -> Option<DynamicImage> {
+    let url = reqwest::Url::parse(raw_url).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    let bilibili_cover = url
+        .domain()
+        .is_some_and(|host| host.ends_with(".hdslb.com"));
+    let mut request = client.get(url);
+    if bilibili_cover {
+        request = request.header(reqwest::header::REFERER, "https://www.bilibili.com/");
+    }
+    let mut response = request.send().await.ok()?.error_for_status().ok()?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > ARTWORK_LIMIT {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    decode_artwork(&bytes)
+}
+
+pub(super) fn decode_artwork(bytes: &[u8]) -> Option<DynamicImage> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    Some(image.thumbnail(256, 256))
 }
 
 #[cfg(test)]

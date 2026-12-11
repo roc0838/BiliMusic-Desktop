@@ -60,7 +60,7 @@ const {TrackActionsHost} = await loadComponent('src/features/library/TrackAction
   '../../shared/VisibilityControls': {},
   '../../services/contentVisibility': {useVisibilityRules() {}},
   '../plugins/Contributions': {ExtensionCommands: 'extension-commands'},
-  '../../shared/icons': Object.fromEntries(['Captions', 'Download', 'FileText', 'FolderPlus', 'ListMusic', 'ListVideo', 'Pencil', 'Play', 'RefreshCw', 'Trash2'].map(name => [name, 'svg'])),
+  '../../shared/icons': Object.fromEntries(['Captions', 'Download', 'FileText', 'FolderPlus', 'ListMusic', 'ListVideo', 'Pencil', 'Play', 'RefreshCw', 'Sparkles', 'Trash2'].map(name => [name, 'svg'])),
   '../../services/desktopApi': {removeTrackFromPlaylist, FAVORITES_PLAYLIST_ID: 'favorites', commandErrorMessage},
   '../downloads/DownloadDialog': {DownloadDialogHost: 'download-host'},
   '../downloads/downloadRequest': {},
@@ -71,6 +71,7 @@ const {TrackActionsHost} = await loadComponent('src/features/library/TrackAction
   './PlaylistPicker': {},
   './editableTrack': {},
   './TrackMenuButton': {},
+  './useTrackAutoMatch': {useTrackAutoMatch: () => ({matching: new Set()})},
   './trackActionStore': {
     useTrackActions: Object.assign(() => ({menu: menuOpen ? menu : null, adding: null}), {
       setState: () => {

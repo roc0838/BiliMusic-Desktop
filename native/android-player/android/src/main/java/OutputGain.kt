@@ -19,8 +19,16 @@ class OutputGain {
         return true
     }
 
-    fun plan(db: Double) {
+    fun plan(
+        db: Double,
+        version: Long? = null,
+    ): Boolean {
+        if (version != null) {
+            if (version < revision) return false
+            revision = version
+        }
         gainDb = if (db.isFinite()) db.coerceIn(-80.0, 6.0) else 0.0
+        return true
     }
 
     fun current(now: Long): Double = from + (target - from) * ((now - began) / 300.0).coerceIn(0.0, 1.0)

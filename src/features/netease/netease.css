@@ -42,11 +42,7 @@
 
 .netease-account-picker {
   display: flex; align-items: center; gap: 10px; margin-bottom: 12px;
-  font-size: var(--text-14); color: var(--muted);
-}
-.netease-account-picker select {
-  flex: 1; max-width: 320px; padding: 8px 10px; border: 1px solid var(--line);
-  border-radius: 8px; background: var(--surface); color: var(--ink); font-size: var(--text-14);
+  max-width: 360px;
 }
 
 .netease-tabs {

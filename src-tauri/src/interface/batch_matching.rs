@@ -6,14 +6,17 @@ use crate::{
         database::{Database, account_session},
         repositories::{
             downloads::DownloadRepository,
-            library::{LibraryRepository, MetadataPatch, TrackInput, TrackRecord},
-            lyrics::{LyricsRepository, SaveLyricsInput, StoredLyrics},
+            library::{
+                LibraryRepository, MetadataOverride, MetadataOverrideSource, MetadataPatch,
+                TrackInput, TrackRecord,
+            },
+            lyrics::{LyricBiasSource, LyricsRepository, SaveLyricsInput, StoredLyrics},
         },
     },
     interface::error::CommandError,
     sync::causal,
 };
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -22,6 +25,7 @@ use tauri::State;
 pub struct MatchSnapshot {
     session: String,
     lyric_token: Option<String>,
+    pair_version: String,
     protected: bool,
     track_exists: bool,
 }
@@ -32,10 +36,22 @@ pub(super) fn pair_version(c: &Connection, track_id: &str) -> Result<String, Com
     let metadata =
         LibraryRepository::metadata_overrides(c, track_id).map_err(CommandError::database)?;
     let lyrics = LyricsRepository::get(c, track_id).map_err(CommandError::database)?;
-    Ok(causal::hash(
-        &serde_json::to_vec(&(metadata, lyrics.as_ref().map(token)))
-            .expect("pair snapshot serializes"),
+    Ok(version(
+        metadata.as_ref(),
+        lyrics.as_ref().map(token).as_deref(),
     ))
+}
+
+fn version(metadata: Option<&MetadataOverride>, lyric_token: Option<&str>) -> String {
+    causal::hash(&serde_json::to_vec(&(metadata, lyric_token)).expect("pair snapshot serializes"))
+}
+
+#[derive(Default)]
+pub(super) struct MatchGuard<'a> {
+    pub lyric_token: Option<&'a str>,
+    pub pair_version: Option<&'a str>,
+    pub overwrite_legacy: bool,
+    pub force_overwrite: bool,
 }
 
 #[tauri::command]
@@ -60,25 +76,41 @@ fn token(lyrics: &StoredLyrics) -> String {
             &lyrics.raw_text,
             &lyrics.parsed_json,
             lyrics.bias_ms,
+            lyrics.bias_source,
             lyrics.selected_manually,
         ))
         .expect("lyric snapshot serializes"),
     )
 }
-pub(super) fn has_override(c: &Connection, track_id: &str) -> rusqlite::Result<bool> {
-    c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM metadata_overrides WHERE track_id=?1)",
-        [track_id],
-        |r| r.get(0),
-    )
-}
 pub(super) fn protected_lyrics(lyrics: &StoredLyrics) -> bool {
-    lyrics.selected_manually || lyrics.bias_ms != 0 || lyrics.provider == "local"
+    lyrics.selected_manually
+        || lyrics.bias_source == LyricBiasSource::Manual
+        || lyrics.provider == "local"
 }
+fn protected_metadata(metadata: Option<&MetadataOverride>, overwrite_legacy: bool) -> bool {
+    match metadata.map(|row| row.source) {
+        Some(MetadataOverrideSource::Manual) => true,
+        Some(MetadataOverrideSource::Legacy) => !overwrite_legacy,
+        Some(MetadataOverrideSource::Auto) | None => false,
+    }
+}
+
+fn protected(
+    metadata: Option<&MetadataOverride>,
+    lyrics: Option<&StoredLyrics>,
+    overwrite_legacy: bool,
+    force_overwrite: bool,
+) -> bool {
+    !force_overwrite
+        && (protected_metadata(metadata, overwrite_legacy) || lyrics.is_some_and(protected_lyrics))
+}
+
 fn snapshot(
     c: &Connection,
     track_id: &str,
     allow_missing: bool,
+    overwrite_legacy: bool,
+    force_overwrite: bool,
 ) -> Result<MatchSnapshot, CommandError> {
     let track_exists = LibraryRepository::get(c, track_id)
         .map_err(CommandError::database)?
@@ -87,15 +119,65 @@ fn snapshot(
         return Err(CommandError::validation("歌曲尚未加入资料库"));
     }
     let lyrics = LyricsRepository::get(c, track_id).map_err(CommandError::database)?;
+    let metadata =
+        LibraryRepository::metadata_overrides(c, track_id).map_err(CommandError::database)?;
+    let lyric_token = lyrics.as_ref().map(token);
     Ok(MatchSnapshot {
         session: account_session(c).map_err(CommandError::database)?,
-        lyric_token: lyrics.as_ref().map(token),
-        // Historical automatic overrides were not separately marked. Treat any
-        // existing override as protected rather than guessing who authored it.
-        protected: has_override(c, track_id).map_err(CommandError::database)?
-            || lyrics.as_ref().is_some_and(protected_lyrics),
+        pair_version: version(metadata.as_ref(), lyric_token.as_deref()),
+        lyric_token,
+        protected: protected(
+            metadata.as_ref(),
+            lyrics.as_ref(),
+            overwrite_legacy,
+            force_overwrite,
+        ),
         track_exists,
     })
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct BatchMatchPreflight {
+    total: usize,
+    legacy: usize,
+    protected: usize,
+}
+
+fn preflight(c: &Connection, track_ids: &[String]) -> Result<BatchMatchPreflight, CommandError> {
+    let ids = serde_json::to_string(track_ids).expect("track IDs serialize");
+    c.query_row(
+        "WITH classified AS (
+             SELECT m.source,
+                    COALESCE(m.source='manual', 0) OR COALESCE(
+                        l.selected_manually<>0 OR l.bias_source='manual' OR l.provider='local', 0
+                    ) AS protected
+             FROM (SELECT DISTINCT value FROM json_each(?1)) ids
+             LEFT JOIN metadata_overrides m ON m.track_id=ids.value
+             LEFT JOIN lyrics l ON l.track_id=ids.value
+         )
+         SELECT COUNT(*),
+                COUNT(CASE WHEN source='legacy' AND NOT protected THEN 1 END),
+                COUNT(CASE WHEN protected THEN 1 END)
+         FROM classified",
+        [ids],
+        |row| {
+            Ok(BatchMatchPreflight {
+                total: row.get(0)?,
+                legacy: row.get(1)?,
+                protected: row.get(2)?,
+            })
+        },
+    )
+    .map_err(CommandError::database)
+}
+
+#[tauri::command]
+pub fn batch_match_preflight(
+    database: State<'_, Database>,
+    track_ids: Vec<String>,
+) -> Result<BatchMatchPreflight, CommandError> {
+    let c = database.0.lock().map_err(CommandError::database)?;
+    preflight(&c, &track_ids)
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -191,7 +273,7 @@ fn commit(
     c: &Connection,
     track_id: &str,
     expected_session: &str,
-    expected_lyric_token: Option<&str>,
+    guard: MatchGuard<'_>,
     metadata: &MetadataPatch,
     lyrics: &SaveLyricsInput,
     new_track: Option<&TrackInput>,
@@ -207,14 +289,7 @@ fn commit(
     if account_session(&tx).map_err(CommandError::database)? != expected_session {
         return Ok(false);
     }
-    let saved = apply_pair(
-        &tx,
-        track_id,
-        expected_lyric_token,
-        metadata,
-        lyrics,
-        new_track,
-    )?;
+    let saved = apply_pair(&tx, track_id, guard, metadata, lyrics, new_track)?;
     tx.commit().map_err(CommandError::database)?;
     Ok(saved)
 }
@@ -224,17 +299,25 @@ fn commit(
 pub(super) fn apply_pair(
     c: &Connection,
     track_id: &str,
-    expected_lyric_token: Option<&str>,
+    guard: MatchGuard<'_>,
     metadata: &MetadataPatch,
     lyrics: &SaveLyricsInput,
     new_track: Option<&TrackInput>,
 ) -> Result<bool, CommandError> {
-    if has_override(c, track_id).map_err(CommandError::database)? {
-        return Ok(false);
-    }
+    let previous =
+        LibraryRepository::metadata_overrides(c, track_id).map_err(CommandError::database)?;
     let existing = LyricsRepository::get(c, track_id).map_err(CommandError::database)?;
-    if existing.as_ref().is_some_and(protected_lyrics)
-        || existing.as_ref().map(token).as_deref() != expected_lyric_token
+    let lyric_token = existing.as_ref().map(token);
+    if protected(
+        previous.as_ref(),
+        existing.as_ref(),
+        guard.overwrite_legacy,
+        guard.force_overwrite,
+    ) || (guard.force_overwrite && guard.pair_version.is_none())
+        || lyric_token.as_deref() != guard.lyric_token
+        || guard
+            .pair_version
+            .is_some_and(|expected| version(previous.as_ref(), lyric_token.as_deref()) != expected)
     {
         return Ok(false);
     }
@@ -247,17 +330,8 @@ pub(super) fn apply_pair(
         };
         LibraryRepository::upsert_source(c, track).map_err(CommandError::database)?;
     }
-    c.execute(
-        "INSERT INTO metadata_overrides(track_id,title,artist,album,cover_url) VALUES(?1,?2,?3,?4,?5)",
-        params![
-            track_id,
-            metadata.title.trim(),
-            metadata.artist.as_deref().map(str::trim),
-            metadata.album.as_deref().map(str::trim),
-            metadata.cover_url.as_deref().map(str::trim)
-        ],
-    )
-    .map_err(CommandError::database)?;
+    LibraryRepository::write_metadata(c, track_id, metadata, MetadataOverrideSource::Auto)
+        .map_err(CommandError::database)?;
     LyricsRepository::save(c, track_id, lyrics, false).map_err(CommandError::database)?;
     Ok(true)
 }
@@ -271,25 +345,13 @@ pub(super) fn save_manual_pair(
     validate(&metadata, lyrics)?;
     let tx = c.unchecked_transaction().map_err(CommandError::database)?;
     // Preserve existing overrides for fields the selected provider didn't supply.
-    let previous = c.query_row(
-        "SELECT artist,album,cover_url FROM metadata_overrides WHERE track_id=?1",
-        [track_id],
-        |r| {
-            Ok((
-                r.get::<_, Option<String>>(0)?,
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, Option<String>>(2)?,
-            ))
-        },
-    );
-    match previous {
-        Ok((artist, album, cover)) => {
-            metadata.artist = metadata.artist.or(artist);
-            metadata.album = metadata.album.or(album);
-            metadata.cover_url = metadata.cover_url.or(cover);
-        }
-        Err(rusqlite::Error::QueryReturnedNoRows) => {}
-        Err(error) => return Err(CommandError::database(error)),
+    if let Some(previous) =
+        LibraryRepository::metadata_overrides(c, track_id).map_err(CommandError::database)?
+    {
+        let [_, artist, album, cover] = previous.values;
+        metadata.artist = metadata.artist.or(artist);
+        metadata.album = metadata.album.or(album);
+        metadata.cover_url = metadata.cover_url.or(cover);
     }
     let track = LibraryRepository::update_metadata(c, track_id, &metadata)
         .map_err(CommandError::database)?;
@@ -300,13 +362,32 @@ pub(super) fn save_manual_pair(
 }
 
 #[tauri::command]
+pub fn batch_match_prepare(
+    database: State<'_, Database>,
+    track_id: String,
+    allow_missing: Option<bool>,
+    overwrite_legacy: Option<bool>,
+    force_overwrite: Option<bool>,
+) -> Result<MatchSnapshot, CommandError> {
+    let c = database.0.lock().map_err(CommandError::database)?;
+    snapshot(
+        &c,
+        &track_id,
+        allow_missing.unwrap_or(false),
+        overwrite_legacy.unwrap_or(false),
+        force_overwrite.unwrap_or(false),
+    )
+}
+
+// Compatibility entry point for older frontends.
+#[tauri::command]
 pub fn batch_match_snapshot(
     database: State<'_, Database>,
     track_id: String,
     allow_missing: Option<bool>,
+    overwrite_legacy: Option<bool>,
 ) -> Result<MatchSnapshot, CommandError> {
-    let c = database.0.lock().map_err(CommandError::database)?;
-    snapshot(&c, &track_id, allow_missing.unwrap_or(false))
+    batch_match_prepare(database, track_id, allow_missing, overwrite_legacy, None)
 }
 /// Arguments for [`batch_match_commit_v2`].
 #[derive(Deserialize)]
@@ -315,6 +396,10 @@ pub struct BatchMatchCommitRequest {
     pub track_id: String,
     pub expected_session: String,
     pub expected_lyric_token: Option<String>,
+    pub expected_pair_version: Option<String>,
+    #[serde(default)]
+    pub overwrite_legacy: bool,
+    pub force_overwrite: Option<bool>,
     pub metadata: MetadataPatch,
     pub lyrics: SaveLyricsInput,
     pub new_track: Option<TrackInput>,
@@ -331,19 +416,28 @@ pub fn batch_match_commit_v2(
         track_id,
         expected_session,
         expected_lyric_token,
+        expected_pair_version,
+        overwrite_legacy,
+        force_overwrite,
         metadata,
         lyrics,
         new_track,
         job,
     } = request;
     let c = database.0.lock().map_err(CommandError::database)?;
+    let guard = MatchGuard {
+        lyric_token: expected_lyric_token.as_deref(),
+        pair_version: expected_pair_version.as_deref(),
+        overwrite_legacy,
+        force_overwrite: force_overwrite.unwrap_or(false),
+    };
     let saved = if let Some(job) = job {
         super::linked_batch_matching::commit(
             &c,
             &job,
             &expected_session,
             &track_id,
-            expected_lyric_token.as_deref(),
+            guard,
             &metadata,
             &lyrics,
         )?
@@ -352,7 +446,7 @@ pub fn batch_match_commit_v2(
             &c,
             &track_id,
             &expected_session,
-            expected_lyric_token.as_deref(),
+            guard,
             &metadata,
             &lyrics,
             new_track.as_ref(),
@@ -386,6 +480,7 @@ pub fn batch_match_commit(
     lyrics: SaveLyricsInput,
     new_track: Option<TrackInput>,
     job: Option<super::linked_batch_matching::MatchLease>,
+    overwrite_legacy: Option<bool>,
 ) -> Result<bool, CommandError> {
     eprintln!(
         "[deprecated] batch_match_commit is deprecated; use batch_match_commit_v2 with a request object"
@@ -397,6 +492,9 @@ pub fn batch_match_commit(
             track_id,
             expected_session,
             expected_lyric_token,
+            expected_pair_version: None,
+            overwrite_legacy: overwrite_legacy.unwrap_or(false),
+            force_overwrite: None,
             metadata,
             lyrics,
             new_track,
@@ -408,6 +506,7 @@ pub fn batch_match_commit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::params;
     const TRACK: &str = "bilibili:BV1GJ411x7h7:1";
     fn db() -> Connection {
         let c = Connection::open_in_memory().unwrap();
@@ -440,16 +539,270 @@ mod tests {
             parsed_json: r#"[{"timeMs":1000,"text":"还没好好的感受"}]"#.into(),
         }
     }
+    fn match_guard(s: &MatchSnapshot, overwrite_legacy: bool) -> MatchGuard<'_> {
+        MatchGuard {
+            lyric_token: s.lyric_token.as_deref(),
+            pair_version: Some(&s.pair_version),
+            overwrite_legacy,
+            ..Default::default()
+        }
+    }
     fn apply(c: &Connection, s: &MatchSnapshot) -> Result<bool, CommandError> {
+        apply_with_legacy(c, s, false)
+    }
+    fn apply_with_legacy(
+        c: &Connection,
+        s: &MatchSnapshot,
+        overwrite_legacy: bool,
+    ) -> Result<bool, CommandError> {
         commit(
             c,
             TRACK,
             &s.session,
-            s.lyric_token.as_deref(),
+            match_guard(s, overwrite_legacy),
             &metadata(),
             &lyrics("42"),
             None,
         )
+    }
+    #[test]
+    fn source_controls_protection_and_legacy_confirmation() {
+        for (source, protected_by_default, protected_with_consent) in [
+            (MetadataOverrideSource::Manual, true, true),
+            (MetadataOverrideSource::Auto, false, false),
+            (MetadataOverrideSource::Legacy, true, false),
+        ] {
+            let c = db();
+            let old = MetadataPatch {
+                title: "已有标题".into(),
+                ..metadata()
+            };
+            LibraryRepository::write_metadata(&c, TRACK, &old, source).unwrap();
+            let ids = [TRACK.into(), TRACK.into(), "missing".into()];
+            assert_eq!(
+                preflight(&c, &ids).unwrap().legacy,
+                usize::from(source == MetadataOverrideSource::Legacy)
+            );
+            assert_eq!(
+                snapshot(&c, TRACK, false, false, false).unwrap().protected,
+                protected_by_default
+            );
+            for (overwrite_legacy, protected) in [
+                (false, protected_by_default),
+                (true, protected_with_consent),
+            ] {
+                let prepared = snapshot(&c, TRACK, false, overwrite_legacy, false).unwrap();
+                assert_eq!(prepared.protected, protected);
+                assert_eq!(
+                    apply_with_legacy(&c, &prepared, overwrite_legacy).unwrap(),
+                    !protected
+                );
+                let updated = LibraryRepository::metadata_overrides(&c, TRACK)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    updated.source,
+                    if protected {
+                        source
+                    } else {
+                        MetadataOverrideSource::Auto
+                    }
+                );
+                assert_eq!(
+                    updated.values[0].as_deref(),
+                    Some(if protected { "已有标题" } else { "红豆" })
+                );
+            }
+            assert_eq!(preflight(&c, &ids).unwrap().legacy, 0);
+        }
+    }
+
+    #[test]
+    fn lyric_protection_takes_priority_over_rematchable_metadata() {
+        for source in [MetadataOverrideSource::Legacy, MetadataOverrideSource::Auto] {
+            for (manual, bias, bias_source, provider) in [
+                (true, 0, "none", "qq"),
+                (false, 0, "manual", "qq"),
+                (false, -250, "manual", "qq"),
+                (false, 0, "none", "local"),
+            ] {
+                let c = db();
+                LibraryRepository::write_metadata(&c, TRACK, &metadata(), source).unwrap();
+                c.execute(
+                    "INSERT INTO lyrics(track_id,provider,raw_text,parsed_json,bias_ms,selected_manually,bias_source)
+                     VALUES(?1,?2,'lyrics','[]',?3,?4,?5)",
+                    params![TRACK, provider, bias, manual, bias_source],
+                ).unwrap();
+                assert_eq!(preflight(&c, &[TRACK.into()]).unwrap().legacy, 0);
+                assert_eq!(preflight(&c, &[TRACK.into()]).unwrap().protected, 1);
+                for overwrite_legacy in [false, true] {
+                    let prepared = snapshot(&c, TRACK, false, overwrite_legacy, false).unwrap();
+                    assert!(prepared.protected);
+                    assert!(!apply_with_legacy(&c, &prepared, overwrite_legacy).unwrap());
+                }
+                assert_eq!(
+                    LibraryRepository::metadata_overrides(&c, TRACK)
+                        .unwrap()
+                        .unwrap()
+                        .source,
+                    source
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn preflight_counts_distinct_tracks_and_disjoint_protection() {
+        let c = db();
+        LibraryRepository::write_metadata(&c, TRACK, &metadata(), MetadataOverrideSource::Legacy)
+            .unwrap();
+        let mut ids = vec![TRACK.into(), TRACK.into(), "unseen".into()];
+        for (cid, source) in [
+            (2, MetadataOverrideSource::Manual),
+            (3, MetadataOverrideSource::Legacy),
+            (4, MetadataOverrideSource::Auto),
+        ] {
+            let input = TrackInput {
+                cid,
+                id: format!("bilibili:BV1GJ411x7h7:{cid}"),
+                ..unseen_track()
+            };
+            LibraryRepository::upsert_source(&c, &input).unwrap();
+            LibraryRepository::write_metadata(&c, &input.id, &metadata(), source).unwrap();
+            if cid == 3 {
+                let mut local = lyrics("1");
+                local.provider = "local".into();
+                LyricsRepository::save(&c, &input.id, &local, true).unwrap();
+                LyricsRepository::set_bias(&c, &input.id, -200).unwrap();
+            }
+            ids.push(input.id);
+        }
+        assert_eq!(
+            preflight(&c, &ids).unwrap(),
+            BatchMatchPreflight {
+                total: 5,
+                legacy: 1,
+                protected: 2
+            }
+        );
+        assert_eq!(
+            preflight(&c, &[]).unwrap(),
+            BatchMatchPreflight {
+                total: 0,
+                legacy: 0,
+                protected: 0
+            }
+        );
+    }
+
+    #[test]
+    fn force_overwrite_replaces_manual_metadata_and_lyrics_and_resets_bias() {
+        let c = db();
+        let manual = MetadataPatch {
+            title: "手动标题".into(),
+            ..metadata()
+        };
+        LibraryRepository::write_metadata(&c, TRACK, &manual, MetadataOverrideSource::Manual)
+            .unwrap();
+        let local = SaveLyricsInput {
+            provider: "local".into(),
+            ..lyrics("77")
+        };
+        LyricsRepository::save(&c, TRACK, &local, true).unwrap();
+        LyricsRepository::set_bias(&c, TRACK, 1200).unwrap();
+
+        assert!(snapshot(&c, TRACK, false, true, false).unwrap().protected);
+        let prepared = snapshot(&c, TRACK, false, false, true).unwrap();
+        assert!(!prepared.protected);
+        let guard = MatchGuard {
+            force_overwrite: true,
+            ..match_guard(&prepared, false)
+        };
+        assert!(
+            commit(
+                &c,
+                TRACK,
+                &prepared.session,
+                guard,
+                &metadata(),
+                &lyrics("42"),
+                None
+            )
+            .unwrap()
+        );
+        let saved = LibraryRepository::metadata_overrides(&c, TRACK)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.source, MetadataOverrideSource::Auto);
+        assert_eq!(saved.values[0].as_deref(), Some("红豆"));
+        let lyric = LyricsRepository::get(&c, TRACK).unwrap().unwrap();
+        assert_eq!(lyric.provider, "qq");
+        assert_eq!(lyric.provider_lyric_id, "42");
+        assert!(!lyric.selected_manually);
+        assert_eq!(lyric.bias_ms, 0);
+    }
+
+    #[test]
+    fn force_overwrite_still_requires_current_session_and_pair() {
+        let c = db();
+        LyricsRepository::save(&c, TRACK, &lyrics("77"), true).unwrap();
+        let prepared = snapshot(&c, TRACK, false, false, true).unwrap();
+        let force = |snapshot, session: &str, pair_version, lyric_token| {
+            let guard = MatchGuard {
+                force_overwrite: true,
+                pair_version,
+                lyric_token,
+                ..match_guard(snapshot, false)
+            };
+            commit(&c, TRACK, session, guard, &metadata(), &lyrics("42"), None).unwrap()
+        };
+        assert!(!force(
+            &prepared,
+            &prepared.session,
+            None,
+            prepared.lyric_token.as_deref()
+        ));
+        assert!(!force(
+            &prepared,
+            "old session",
+            Some(&prepared.pair_version),
+            prepared.lyric_token.as_deref()
+        ));
+        assert!(!force(
+            &prepared,
+            &prepared.session,
+            Some(&prepared.pair_version),
+            Some("stale token")
+        ));
+        LibraryRepository::update_metadata(&c, TRACK, &metadata()).unwrap();
+        assert!(!force(
+            &prepared,
+            &prepared.session,
+            Some(&prepared.pair_version),
+            prepared.lyric_token.as_deref()
+        ));
+        assert_eq!(
+            LyricsRepository::get(&c, TRACK)
+                .unwrap()
+                .unwrap()
+                .provider_lyric_id,
+            "77"
+        );
+    }
+
+    #[test]
+    fn metadata_replaced_after_preparation_invalidates_the_pair() {
+        let c = db();
+        LibraryRepository::write_metadata(&c, TRACK, &metadata(), MetadataOverrideSource::Legacy)
+            .unwrap();
+        let prepared = snapshot(&c, TRACK, false, true, false).unwrap();
+        c.execute(
+            "UPDATE metadata_overrides SET artist='同步更新' WHERE track_id=?1",
+            [TRACK],
+        )
+        .unwrap();
+        assert!(!apply_with_legacy(&c, &prepared, true).unwrap());
+        assert!(LyricsRepository::get(&c, TRACK).unwrap().is_none());
     }
     fn unseen_track() -> TrackInput {
         TrackInput {
@@ -478,7 +831,7 @@ mod tests {
             c,
             &track.id,
             &s.session,
-            s.lyric_token.as_deref(),
+            match_guard(s, false),
             &metadata(),
             &lyrics("42"),
             Some(track),
@@ -488,8 +841,8 @@ mod tests {
     fn matching_an_unseen_part_atomically_creates_its_track_without_history_or_likes() {
         let c = db();
         let input = unseen_track();
-        assert!(snapshot(&c, &input.id, false).is_err());
-        let s = snapshot(&c, &input.id, true).unwrap();
+        assert!(snapshot(&c, &input.id, false, false, false).is_err());
+        let s = snapshot(&c, &input.id, true, false, false).unwrap();
         assert!(!s.track_exists);
         assert!(!s.protected);
         assert!(LibraryRepository::get(&c, &input.id).unwrap().is_none());
@@ -504,7 +857,11 @@ mod tests {
         assert_eq!(track.source_video_title, input.source_title);
         assert_eq!(chosen.provider_lyric_id, "42");
         assert!(!chosen.selected_manually);
-        assert!(snapshot(&c, &input.id, true).unwrap().track_exists);
+        assert!(
+            snapshot(&c, &input.id, true, false, false)
+                .unwrap()
+                .track_exists
+        );
         assert!(!apply_unseen(&c, &s, &input).unwrap());
         let history_and_likes: i64 = c
             .query_row(
@@ -519,12 +876,16 @@ mod tests {
     fn failing_to_save_lyrics_rolls_back_the_unseen_track_and_its_metadata() {
         let c = db();
         let input = unseen_track();
-        let s = snapshot(&c, &input.id, true).unwrap();
+        let s = snapshot(&c, &input.id, true, false, false).unwrap();
         c.execute_batch("CREATE TRIGGER fail_batch BEFORE INSERT ON lyrics BEGIN SELECT RAISE(ABORT,'disk full'); END;")
             .unwrap();
         assert!(apply_unseen(&c, &s, &input).is_err());
         assert!(LibraryRepository::get(&c, &input.id).unwrap().is_none());
-        assert!(!has_override(&c, &input.id).unwrap());
+        assert!(
+            LibraryRepository::metadata_overrides(&c, &input.id)
+                .unwrap()
+                .is_none()
+        );
         let source_exists: bool = c
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM source_items WHERE id=?1)",
@@ -538,7 +899,7 @@ mod tests {
     fn stale_unseen_snapshots_cannot_cross_accounts_or_override_manual_lyrics() {
         let mut c = db();
         let input = unseen_track();
-        let s = snapshot(&c, &input.id, true).unwrap();
+        let s = snapshot(&c, &input.id, true, false, false).unwrap();
         c.execute(
             "UPDATE account_session SET token=lower(hex(randomblob(16)))",
             [],
@@ -547,11 +908,15 @@ mod tests {
         assert!(!apply_unseen(&c, &s, &input).unwrap());
         assert!(LibraryRepository::get(&c, &input.id).unwrap().is_none());
 
-        let s = snapshot(&c, &input.id, true).unwrap();
+        let s = snapshot(&c, &input.id, true, false, false).unwrap();
         LibraryRepository::upsert(&mut c, &input).unwrap();
         LyricsRepository::save(&c, &input.id, &lyrics("77"), true).unwrap();
         assert!(!apply_unseen(&c, &s, &input).unwrap());
-        assert!(!has_override(&c, &input.id).unwrap());
+        assert!(
+            LibraryRepository::metadata_overrides(&c, &input.id)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
             LyricsRepository::get(&c, &input.id)
                 .unwrap()
@@ -564,14 +929,14 @@ mod tests {
     fn unseen_source_must_match_the_requested_track_id() {
         let c = db();
         let input = unseen_track();
-        let s = snapshot(&c, &input.id, true).unwrap();
+        let s = snapshot(&c, &input.id, true, false, false).unwrap();
         let id = "bilibili:BV1GJ411x7h7:3";
         assert!(
             commit(
                 &c,
                 id,
                 &s.session,
-                None,
+                MatchGuard::default(),
                 &metadata(),
                 &lyrics("42"),
                 Some(&input)
@@ -586,7 +951,7 @@ mod tests {
     #[test]
     fn commits_matching_metadata_and_lyrics_atomically_without_changing_track_identity() {
         let c = db();
-        let s = snapshot(&c, TRACK, false).unwrap();
+        let s = snapshot(&c, TRACK, false, false, false).unwrap();
         assert!(!s.protected);
         assert!(s.lyric_token.is_none());
         assert!(apply(&c, &s).unwrap());
@@ -598,7 +963,7 @@ mod tests {
         assert_eq!(chosen.provider, "qq");
         assert_eq!(chosen.provider_lyric_id, "42");
         assert!(!chosen.selected_manually);
-        assert!(snapshot(&c, TRACK, false).unwrap().protected);
+        assert!(!snapshot(&c, TRACK, false, false, false).unwrap().protected);
         assert!(!apply(&c, &s).unwrap());
     }
     #[test]
@@ -649,7 +1014,7 @@ mod tests {
     fn manual_metadata_or_lyrics_wins_a_late_automatic_result() {
         for manual_lyrics in [false, true] {
             let c = db();
-            let s = snapshot(&c, TRACK, false).unwrap();
+            let s = snapshot(&c, TRACK, false, false, false).unwrap();
             if manual_lyrics {
                 LyricsRepository::save(&c, TRACK, &lyrics("77"), true).unwrap();
             } else {
@@ -665,7 +1030,7 @@ mod tests {
                 )
                 .unwrap();
             }
-            assert!(snapshot(&c, TRACK, false).unwrap().protected);
+            assert!(snapshot(&c, TRACK, false, false, false).unwrap().protected);
             assert!(!apply(&c, &s).unwrap());
             if manual_lyrics {
                 assert_eq!(
@@ -675,7 +1040,11 @@ mod tests {
                         .provider_lyric_id,
                     "77"
                 );
-                assert!(!has_override(&c, TRACK).unwrap());
+                assert!(
+                    LibraryRepository::metadata_overrides(&c, TRACK)
+                        .unwrap()
+                        .is_none()
+                );
             } else {
                 assert_eq!(
                     LibraryRepository::get(&c, TRACK).unwrap().unwrap().title,
@@ -686,28 +1055,74 @@ mod tests {
         }
     }
     #[test]
+    fn automatic_bias_allows_a_rematch_but_invalidates_an_older_prepare() {
+        for bias_ms in [0, -250] {
+            let c = db();
+            LibraryRepository::write_metadata(
+                &c,
+                TRACK,
+                &metadata(),
+                MetadataOverrideSource::Legacy,
+            )
+            .unwrap();
+            let lyrics_before = LyricsRepository::save(&c, TRACK, &lyrics("77"), false).unwrap();
+            let before = snapshot(&c, TRACK, false, true, false).unwrap();
+            LyricsRepository::set_bias_if_current(
+                &c,
+                TRACK,
+                bias_ms,
+                LyricBiasSource::Auto,
+                &lyrics_before,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                preflight(&c, &[TRACK.into()]).unwrap(),
+                BatchMatchPreflight {
+                    total: 1,
+                    protected: 0,
+                    legacy: 1
+                }
+            );
+            let prepared = snapshot(&c, TRACK, false, true, false).unwrap();
+            assert!(!prepared.protected);
+            assert_ne!(before.lyric_token, prepared.lyric_token);
+            assert_ne!(before.pair_version, prepared.pair_version);
+            assert!(!apply_with_legacy(&c, &before, true).unwrap());
+            assert!(apply_with_legacy(&c, &prepared, true).unwrap());
+            let saved = LyricsRepository::get(&c, TRACK).unwrap().unwrap();
+            assert_eq!(saved.bias_ms, 0);
+            assert_eq!(saved.bias_source, LyricBiasSource::None);
+        }
+    }
+
+    #[test]
     fn existing_bias_and_a_concurrent_bias_adjustment_are_preserved() {
         let c = db();
         LyricsRepository::save(&c, TRACK, &lyrics("77"), false).unwrap();
-        let s = snapshot(&c, TRACK, false).unwrap();
+        let s = snapshot(&c, TRACK, false, false, false).unwrap();
         LyricsRepository::set_bias(&c, TRACK, 1200).unwrap();
-        assert!(snapshot(&c, TRACK, false).unwrap().protected);
+        assert!(snapshot(&c, TRACK, false, false, false).unwrap().protected);
         assert!(!apply(&c, &s).unwrap());
         assert_eq!(
             LyricsRepository::get(&c, TRACK).unwrap().unwrap().bias_ms,
             1200
         );
-        assert!(!has_override(&c, TRACK).unwrap());
+        assert!(
+            LibraryRepository::metadata_overrides(&c, TRACK)
+                .unwrap()
+                .is_none()
+        );
     }
     #[test]
     fn selection_aba_and_account_aba_are_rejected() {
         let c = db();
         LyricsRepository::save(&c, TRACK, &lyrics("42"), false).unwrap();
-        let s = snapshot(&c, TRACK, false).unwrap();
+        let s = snapshot(&c, TRACK, false, false, false).unwrap();
         LyricsRepository::save(&c, TRACK, &lyrics("77"), false).unwrap();
         LyricsRepository::save(&c, TRACK, &lyrics("42"), false).unwrap();
         assert!(!apply(&c, &s).unwrap());
-        let current = snapshot(&c, TRACK, false).unwrap();
+        let current = snapshot(&c, TRACK, false, false, false).unwrap();
         c.execute(
             "UPDATE account_session SET token=lower(hex(randomblob(16)))",
             [],
@@ -719,17 +1134,25 @@ mod tests {
         )
         .unwrap();
         assert!(!apply(&c, &current).unwrap());
-        assert!(!has_override(&c, TRACK).unwrap());
+        assert!(
+            LibraryRepository::metadata_overrides(&c, TRACK)
+                .unwrap()
+                .is_none()
+        );
     }
     #[test]
     fn sql_failure_after_metadata_insert_rolls_back_both_halves() {
         let c = db();
         LyricsRepository::save(&c, TRACK, &lyrics("77"), false).unwrap();
-        let s = snapshot(&c, TRACK, false).unwrap();
+        let s = snapshot(&c, TRACK, false, false, false).unwrap();
         let before = LyricsRepository::get(&c, TRACK).unwrap().unwrap();
         c.execute_batch("CREATE TRIGGER fail_batch BEFORE UPDATE ON lyrics BEGIN SELECT RAISE(ABORT,'disk full'); END;").unwrap();
         assert!(apply(&c, &s).is_err());
-        assert!(!has_override(&c, TRACK).unwrap());
+        assert!(
+            LibraryRepository::metadata_overrides(&c, TRACK)
+                .unwrap()
+                .is_none()
+        );
         let after = LyricsRepository::get(&c, TRACK).unwrap().unwrap();
         assert_eq!(before.write_token, after.write_token);
         assert_eq!(after.provider_lyric_id, "77");
@@ -737,27 +1160,86 @@ mod tests {
     #[test]
     fn rejects_deleted_tracks_invalid_sources_and_malformed_or_oversized_payloads() {
         let c = db();
-        let s = snapshot(&c, TRACK, false).unwrap();
+        let s = snapshot(&c, TRACK, false, false, false).unwrap();
         for provider in ["local", "bilibili", "unknown"] {
             let mut input = lyrics("42");
             input.provider = provider.into();
-            assert!(commit(&c, TRACK, &s.session, None, &metadata(), &input, None).is_err());
+            assert!(
+                commit(
+                    &c,
+                    TRACK,
+                    &s.session,
+                    MatchGuard::default(),
+                    &metadata(),
+                    &input,
+                    None
+                )
+                .is_err()
+            );
         }
         let mut input = lyrics("42");
         input.raw_text = "x".repeat(2_000_001);
-        assert!(commit(&c, TRACK, &s.session, None, &metadata(), &input, None).is_err());
+        assert!(
+            commit(
+                &c,
+                TRACK,
+                &s.session,
+                MatchGuard::default(),
+                &metadata(),
+                &input,
+                None
+            )
+            .is_err()
+        );
         input = lyrics("42");
         input.parsed_json = "{}".into();
-        assert!(commit(&c, TRACK, &s.session, None, &metadata(), &input, None).is_err());
+        assert!(
+            commit(
+                &c,
+                TRACK,
+                &s.session,
+                MatchGuard::default(),
+                &metadata(),
+                &input,
+                None
+            )
+            .is_err()
+        );
         input.parsed_json = r#"[{"timeMs":-1,"text":"bad"}]"#.into();
-        assert!(commit(&c, TRACK, &s.session, None, &metadata(), &input, None).is_err());
+        assert!(
+            commit(
+                &c,
+                TRACK,
+                &s.session,
+                MatchGuard::default(),
+                &metadata(),
+                &input,
+                None
+            )
+            .is_err()
+        );
         let mut patch = metadata();
         patch.cover_url = Some("javascript:alert(1)".into());
-        assert!(commit(&c, TRACK, &s.session, None, &patch, &lyrics("42"), None).is_err());
+        assert!(
+            commit(
+                &c,
+                TRACK,
+                &s.session,
+                MatchGuard::default(),
+                &patch,
+                &lyrics("42"),
+                None
+            )
+            .is_err()
+        );
         c.execute("DELETE FROM tracks WHERE id=?1", [TRACK])
             .unwrap();
         assert!(!apply(&c, &s).unwrap());
-        assert!(!has_override(&c, TRACK).unwrap());
-        assert!(snapshot(&c, TRACK, false).is_err());
+        assert!(
+            LibraryRepository::metadata_overrides(&c, TRACK)
+                .unwrap()
+                .is_none()
+        );
+        assert!(snapshot(&c, TRACK, false, false, false).is_err());
     }
 }

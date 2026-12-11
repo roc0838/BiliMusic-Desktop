@@ -55,6 +55,7 @@ function lyricMotionFixture(t) {
     scroll,
     content,
     lines,
+    getLine: index => lines[index],
     motion: createLyricSpringController(),
     position: index => scroll.scrollTop - (parseFloat(content.style.transform.split(',')[1]) || 0) - lines[index].style.value,
     advance(ms = 16) {
@@ -67,14 +68,14 @@ function lyricMotionFixture(t) {
 }
 
 test('stagger starts without moving upcoming lines backwards and keeps position through a fast handoff', t => {
-  const {scroll, content, lines, motion, position, advance} = lyricMotionFixture(t)
-  motion.animate(scroll, content, 272, lines, 7, 6, false, 260)
+  const {scroll, content, getLine, lines, motion, position, advance} = lyricMotionFixture(t)
+  motion.animate(scroll, content, 272, getLine, 7, 6, false, 260)
   advance()
   assert.ok(position(7) > 200)
   assert.ok(position(8) >= 199.99, 'an upcoming line must not jump away before entering')
   for (let i = 0; i < 5; i++) advance()
   const before = position(8)
-  motion.animate(scroll, content, 344, lines, 8, 7, false, 260)
+  motion.animate(scroll, content, 344, getLine, 8, 7, false, 260)
   advance()
   assert.ok(position(8) >= before, 'the newly active line keeps its upward momentum')
   assert.ok(position(8) - before < 15, 'retargeting should not teleport the line forward')
@@ -84,8 +85,8 @@ test('stagger starts without moving upcoming lines backwards and keeps position 
 })
 
 test('natural handoffs retain fractional positions without scrolling the container each frame', t => {
-  const {scroll, content, lines, motion, position, advance} = lyricMotionFixture(t)
-  motion.animate(scroll, content, 320, lines, 7, 6, false, 1200)
+  const {scroll, content, getLine, motion, position, advance} = lyricMotionFixture(t)
+  motion.animate(scroll, content, 320, getLine, 7, 6, false, 1200)
   for (let i = 0; i < 10; i++) advance()
   const drawn = position(7)
   assert.ok(drawn > 200 && drawn < 320 && !Number.isInteger(drawn))
@@ -97,7 +98,7 @@ test('natural handoffs retain fractional positions without scrolling the contain
 })
 
 test('a fractional anchor settles without jumping on a native scroller that truncates scrollTop', t => {
-  const {scroll, content, lines, motion, position, advance} = lyricMotionFixture(t)
+  const {scroll, content, getLine, motion, position, advance} = lyricMotionFixture(t)
   const initialTop = scroll.scrollTop
   let nativeTop = initialTop
   const handoff = []
@@ -116,7 +117,7 @@ test('a fractional anchor settles without jumping on a native scroller that trun
     clearTransform.apply(this, args)
   })
 
-  motion.animate(scroll, content, 320.68, lines, 7, 6, false, 1200)
+  motion.animate(scroll, content, 320.68, getLine, 7, 6, false, 1200)
   advance()
   assert.ok(!Number.isInteger(position(7)), 'intermediate frames retain subpixel motion')
   assert.equal(scroll.scrollTop, initialTop)
@@ -127,7 +128,7 @@ test('a fractional anchor settles without jumping on a native scroller that trun
   assert.deepEqual(handoff, ['commit', 'clear'])
 
   scroll.scrollHeight = 720.68
-  motion.animate(scroll, content, 400, lines, 7, 6, true)
+  motion.animate(scroll, content, 400, getLine, 7, 6, true)
   assert.equal(scroll.scrollTop, 320, 'the snapped position must stay inside the scroll range')
 })
 
@@ -137,9 +138,9 @@ test('the lyric scroll wrapper keeps its transform compositing hint at rest', ()
 })
 
 test('reduced motion keeps the viewport spring and drops only the per-line cascade', t => {
-  const {scroll, content, lines, motion, position, advance} = lyricMotionFixture(t)
+  const {scroll, content, getLine, lines, motion, position, advance} = lyricMotionFixture(t)
   // Windows "best performance" (VisualFXSetting=2) reports prefers-reduced-motion.
-  motion.animate(scroll, content, 320, lines, 7, 6, false, 1200, true)
+  motion.animate(scroll, content, 320, getLine, 7, 6, false, 1200, true)
   advance()
   const drawn = position(7)
   assert.ok(drawn > 200 && drawn < 320, 'the active line must move towards its anchor instead of snapping')
@@ -159,7 +160,7 @@ test('HarmonyOS scrolls with the viewport spring only and does not publish row b
   const gate = view.match(/const instant = ([^\n]+)/)
   assert.ok(gate)
   assert.doesNotMatch(gate[1], /isOHOS/)
-  assert.match(view, /\.animate\(scroll, content, target, lineRefs\.current, activeIndex, prevActiveRef\.current, instant, intervalMs, reduced \|\| isOHOS\)/)
+  assert.match(view, /\.animate\(scroll, content, target, getLine, activeIndex, prevActiveRef\.current, instant \|\| distant, intervalMs, reduced \|\| isOHOS\)/)
   assert.match(view, /'--lyric-blur': isOHOS \? undefined :/)
   assert.match(view, /'--lyric-opacity': String\(visual\.opacity\)/)
 })
@@ -228,8 +229,8 @@ test('staggerDelayMs trails upcoming lines, caps distant rows and responds to sh
 })
 
 test('browsing takes over the native scroll and seeking drops any remaining stagger', t => {
-  const {scroll, content, lines, motion, position, advance} = lyricMotionFixture(t)
-  motion.animate(scroll, content, 272, lines, 7, 6, false, 1200)
+  const {scroll, content, getLine, lines, motion, position, advance} = lyricMotionFixture(t)
+  motion.animate(scroll, content, 272, getLine, 7, 6, false, 1200)
   advance(60)
   assert.ok(position(10) < position(7))
   const drawn = position(7)
@@ -242,9 +243,9 @@ test('browsing takes over the native scroll and seeking drops any remaining stag
   assert.equal(scroll.scrollTop, manualTop)
   assert.ok(lines.every(line => line.style.value === 0))
 
-  motion.animate(scroll, content, 344, lines, 8, 7, false, 1200)
+  motion.animate(scroll, content, 344, getLine, 8, 7, false, 1200)
   advance()
-  motion.animate(scroll, content, 1080, lines, 18, 8, false)
+  motion.animate(scroll, content, 1080, getLine, 18, 8, false)
   assert.equal(scroll.scrollTop, 1080)
   assert.ok(lines.every(line => line.style.value === 0))
   advance()

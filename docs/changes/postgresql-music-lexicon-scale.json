@@ -1,0 +1,5 @@
+{
+  "kind": "fixed",
+  "platforms": ["all"],
+  "summary": "修复紧连歌手名与画质标签的短歌名识别，例如「周杰伦晴天4K无损音质」。官网 PostgreSQL 词库更新保留已有歌曲，支持流式导入 MusicBrainz 和扩展 QQ 音乐、网易云音乐热歌。"
+}

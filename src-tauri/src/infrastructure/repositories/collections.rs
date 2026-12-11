@@ -940,7 +940,7 @@ mod snapshot_tests {
         let version: i64 = guest
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 17);
+        assert!(version >= 17);
         let recorded: bool = guest
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=16)",

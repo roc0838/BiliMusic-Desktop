@@ -53,6 +53,37 @@ pub struct MetadataPatch {
     pub cover_url: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub(crate) enum MetadataOverrideSource {
+    Manual,
+    Auto,
+    Legacy,
+}
+
+impl MetadataOverrideSource {
+    pub(crate) fn from_db(source: &str) -> Self {
+        match source {
+            "manual" => Self::Manual,
+            "auto" => Self::Auto,
+            _ => Self::Legacy,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Auto => "auto",
+            Self::Legacy => "legacy",
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct MetadataOverride {
+    pub values: [Option<String>; 4],
+    pub source: MetadataOverrideSource,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackCheckpoint {
@@ -303,6 +334,16 @@ impl LibraryRepository {
         id: &str,
         patch: &MetadataPatch,
     ) -> rusqlite::Result<TrackRecord> {
+        Self::write_metadata(connection, id, patch, MetadataOverrideSource::Manual)?;
+        Self::get(connection, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)
+    }
+
+    pub(crate) fn write_metadata(
+        connection: &Connection,
+        id: &str,
+        patch: &MetadataPatch,
+        source: MetadataOverrideSource,
+    ) -> rusqlite::Result<()> {
         Self::save_metadata_overrides(
             connection,
             id,
@@ -312,19 +353,22 @@ impl LibraryRepository {
                 patch.album.as_deref(),
                 patch.cover_url.as_deref(),
             ],
-        )?;
-        Self::get(connection, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)
+            source,
+        )
     }
 
     pub(crate) fn metadata_overrides(
         connection: &Connection,
         id: &str,
-    ) -> rusqlite::Result<Option<[Option<String>; 4]>> {
+    ) -> rusqlite::Result<Option<MetadataOverride>> {
         connection
             .query_row(
-                "SELECT title,artist,album,cover_url FROM metadata_overrides WHERE track_id=?1",
+                "SELECT title,artist,album,cover_url,source FROM metadata_overrides WHERE track_id=?1",
                 [id],
-                |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?]),
+                |row| Ok(MetadataOverride {
+                    values: [row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?],
+                    source: MetadataOverrideSource::from_db(&row.get::<_, String>(4)?),
+                }),
             )
             .optional()
     }
@@ -333,12 +377,13 @@ impl LibraryRepository {
         connection: &Connection,
         id: &str,
         values: [Option<&str>; 4],
+        source: MetadataOverrideSource,
     ) -> rusqlite::Result<()> {
         connection.execute(
-            "INSERT INTO metadata_overrides (track_id, title, artist, album, cover_url) VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO metadata_overrides (track_id, title, artist, album, cover_url, source) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(track_id) DO UPDATE SET title=excluded.title, artist=excluded.artist, album=excluded.album,
-               cover_url=excluded.cover_url, updated_at=CURRENT_TIMESTAMP",
-            params![id, values[0].map(str::trim), values[1].map(str::trim), values[2].map(str::trim), values[3].map(str::trim)],
+               cover_url=excluded.cover_url, source=excluded.source, updated_at=CURRENT_TIMESTAMP",
+            params![id, values[0].map(str::trim), values[1].map(str::trim), values[2].map(str::trim), values[3].map(str::trim), source.as_str()],
         )?;
         Ok(())
     }

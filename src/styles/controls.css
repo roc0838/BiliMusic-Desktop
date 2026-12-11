@@ -40,6 +40,10 @@
   background-position: calc(50% - 3px) calc(50% + 1.5px), calc(50% + 1.5px) center;
   background-repeat: no-repeat;
 }
+:root:not([data-layout="large"]) input[type="checkbox"]:not([data-native]):indeterminate {
+  border-color: var(--checkbox-accent, var(--cyan));
+  background: var(--checkbox-accent, var(--cyan)) linear-gradient(currentColor, currentColor) center / 8px 2px no-repeat;
+}
 :root:not([data-layout="large"]) input[type="checkbox"]:not([data-native]):focus-visible {
   outline: 2px solid var(--cyan);
   outline-offset: 2px;
@@ -50,7 +54,7 @@
 }
 
 @media (forced-colors: active) {
-  :root:not([data-layout="large"]) input[type="checkbox"]:not([data-native]):checked {
+  :root:not([data-layout="large"]) input[type="checkbox"]:not([data-native]):is(:checked, :indeterminate) {
     forced-color-adjust: none;
     background-color: Highlight;
     border-color: Highlight;
@@ -733,73 +737,6 @@
   background: color-mix(in srgb, var(--brand-accent) 18%, transparent);
 }
 
-/* ==========================================================================
-   7. Settings Theme Segmented Capsule & Button Typography Polish
-   ========================================================================== */
-.settings-card .theme-options {
-  display: inline-grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--base);
-}
-.settings-card .theme-options > button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 34px;
-  padding: 6px 13px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  font-size: var(--text-12-5);
-  font-weight: 550;
-  white-space: nowrap;
-  transition: background 150ms ease, color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
-}
-/* Three states share the capsule, so they tighten up to fit narrow windows. */
-.settings-card .theme-options:has(> button:nth-child(3)) {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-.settings-card .theme-options:has(> button:nth-child(3)) > button {
-  gap: 5px;
-  padding: 6px 9px;
-}
-@media (max-width: 960px) {
-  /* The capsule moves to its own row: sharing the line with the description
-     squeezed the text into a one-character column. */
-  .settings-card:has(> .theme-options > button:nth-child(3)) {
-    grid-template-columns: 42px minmax(0, 1fr);
-  }
-  .settings-card:has(> .theme-options > button:nth-child(3)) > .theme-options {
-    grid-column: 1 / -1;
-    margin-left: 0;
-  }
-}
-@media (hover: hover) {
-  .settings-card .theme-options > button:hover:not(.selected) {
-    color: var(--ink);
-    background: color-mix(in srgb, var(--ink) 5%, transparent);
-  }
-}
-.settings-card .theme-options > button.selected {
-  color: var(--cyan);
-  font-weight: 650;
-  border-color: color-mix(in srgb, var(--cyan) 34%, var(--line));
-  background: color-mix(in srgb, var(--cyan) 10%, var(--panel));
-  box-shadow: 0 2px 8px rgba(0, 0, 0, .14);
-}
-:root[data-theme="light"] .settings-card .theme-options {
-  background: var(--panel-raised);
-}
-:root[data-theme="light"] .settings-card .theme-options > button.selected {
-  background: var(--panel);
-  box-shadow: 0 2px 8px rgba(26, 48, 74, .09);
-}
 :root[data-theme="light"] .collection-primary {
   color: var(--extension-accent-foreground, var(--on-accent));
 }

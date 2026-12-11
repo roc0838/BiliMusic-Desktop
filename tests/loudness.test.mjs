@@ -54,6 +54,8 @@ test('toggles ramp in dB, rapid toggles start at the current level, new tracks d
   now = 700
   near(native.current(now), -12)
   near(desktop.current(), -12)
+  assert.equal(native.plan(-18, 2), false)
+  near(native.gainDb, -12)
   native.plan(0)
   native.transition(now, false)
   desktop.set(0)
@@ -82,6 +84,7 @@ func check(_ db:Double,_ expected:Double){
 ${cases}
 var g=OutputGain();precondition(g.configure(true,2));g.plan(-12);g.transition(0,smooth:true);near(g.level(1,150),Float(pow(10.0,-6.0/20)))
 precondition(!g.configure(false,1));g.transition(300,smooth:false);near(g.level(1,300),Float(pow(10.0,-12.0/20)))
+precondition(!g.plan(-18,version:1));near(g.level(1,300),Float(pow(10.0,-12.0/20)))
 precondition(g.configure(false,3));g.transition(300,smooth:true);near(g.level(1,600),1)
 g.plan(Double.nan);g.configure(true,4);g.transition(600,smooth:false);near(g.level(1,600),1)
 `
@@ -109,14 +112,37 @@ test('loudness defaults off and persists as an independent device preference', a
     }
     const first = create()
     assert.equal(first.useLoudnessSettings.getState().enabled, false)
-    first.setLoudnessPreference(true)
-    const revision = first.useLoudnessSettings.getState().revision
+    values.set('bilimusic-loudness-v1', JSON.stringify({enabled: true, revision: 42}))
+    const legacy = create()
+    assert.deepEqual(legacy.useLoudnessSettings.getState(), {enabled: true, mode: 'global', revision: 42})
+    legacy.setLoudnessMode('local')
+    const revision = legacy.useLoudnessSettings.getState().revision
     const restarted = create()
-    assert.equal(restarted.useLoudnessSettings.getState().enabled, true)
-    restarted.setLoudnessPreference(false)
+    assert.deepEqual(restarted.useLoudnessSettings.getState(), {enabled: true, mode: 'local', revision})
+    restarted.setLoudnessMode('off')
+    assert.equal(restarted.useLoudnessSettings.getState().enabled, false)
     assert.ok(restarted.useLoudnessSettings.getState().revision > revision)
     assert.deepEqual([...values.keys()], ['bilimusic-loudness-v1'])
   } finally {
     globalThis.localStorage = saved
+  }
+})
+
+test('playback commands send loudness mode and revision with the track ID', async () => {
+  const {configureLoudnessMode, getTrackPlaybackPlan} = await load('src/services/desktopApi.ts')
+  const saved = globalThis.window
+  const calls = []
+  globalThis.window = {__TAURI_INTERNALS__: {invoke: (command, args) => calls.push({command, args})}}
+  try {
+    const track = {id: 'bilibili:BVtest:1'}
+    const loudness = {mode: 'local', revision: 42}
+    await getTrackPlaybackPlan(track, false, false, false, loudness)
+    await configureLoudnessMode(loudness.mode, track.id, loudness.revision)
+    assert.deepEqual(calls, [
+      {command: 'track_playback_plan', args: {trackId: track.id, refresh: false, preferOnline: false, loudness}},
+      {command: 'playback_configure_loudness', args: {mode: 'local', trackId: track.id, revision: 42}}
+    ])
+  } finally {
+    globalThis.window = saved
   }
 })

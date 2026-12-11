@@ -15,6 +15,7 @@ const isMobileLayout = () => window.matchMedia(mobileQuery).matches
 export function CommentsSurface({
   children,
   open,
+  previewOpen,
   onClose,
   onBackFromThread,
   onBackFromComposer,
@@ -23,6 +24,7 @@ export function CommentsSurface({
 }: {
   readonly children: ReactNode
   readonly open: boolean
+  readonly previewOpen: boolean
   readonly onClose: () => void
   readonly onBackFromThread?: () => void
   readonly onBackFromComposer?: () => void
@@ -89,7 +91,7 @@ export function CommentsSurface({
 
   if (!mobile)
     return (
-      <aside ref={panel} className="comments-panel" inert={!open} aria-label="歌曲评论">
+      <aside ref={panel} className="comments-panel" inert={!open || previewOpen} aria-label="歌曲评论">
         {children}
       </aside>
     )
@@ -97,7 +99,7 @@ export function CommentsSurface({
   return createPortal(
     <div
       ref={layer}
-      inert={!open}
+      inert={!open || previewOpen}
       className="comments-sheet-overlay"
       role="presentation"
       data-open={open || undefined}

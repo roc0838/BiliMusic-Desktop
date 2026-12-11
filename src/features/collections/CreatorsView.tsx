@@ -411,6 +411,7 @@ export function CreatorPage({item, onOpen, searchQuery, active = true}: {readonl
             }}
           />
         }
+        onStartSelection={() => setPartsChoice(undefined)}
         onOpenParts={track => {
           setPartsChoice(previous => (previous?.scope === partsScope && previous.bvid === track.source.bvid ? undefined : {scope: partsScope, bvid: track.source.bvid}))
         }}

@@ -134,6 +134,48 @@ test('zero-duration spacing does not discard real word timing and the current ly
   })
   assert.equal(storedLyricLines({rawText: raw, parsedJson: JSON.stringify(old)})[0].words.length, 5, 'existing saved lyrics recover without rematching')
 })
+
+test('QQ QRC one-millisecond boundary overlaps retain exact word timing through storage', () => {
+  const rawText = '[00:21.762]<00:21.762>护<00:22.138><00:22.137>海<00:22.533>\n[00:32.445]<00:32.445>To <00:32.629><00:32.628>your <00:32.866><00:32.867>eyes<00:33.620>'
+  const expected = [
+    {
+      timeMs: 21762,
+      text: '护海',
+      words: [
+        {text: '护', startTimeMs: 21762, endTimeMs: 22138},
+        {text: '海', startTimeMs: 22137, endTimeMs: 22533}
+      ],
+      endTimeMs: 22533
+    },
+    {
+      timeMs: 32445,
+      text: 'To your eyes',
+      words: [
+        {text: 'To ', startTimeMs: 32445, endTimeMs: 32629},
+        {text: 'your ', startTimeMs: 32628, endTimeMs: 32866},
+        {text: 'eyes', startTimeMs: 32867, endTimeMs: 33620}
+      ],
+      endTimeMs: 33620
+    }
+  ]
+  assert.deepEqual(parseLrc(rawText), expected)
+  const lineOnly = expected.map(({timeMs, text}) => ({timeMs, text}))
+  assert.deepEqual(storedLyricLines({rawText, parsedJson: JSON.stringify(lineOnly)}), expected)
+  assert.deepEqual(storedLyricLines({rawText: '[00:21.762]护海', parsedJson: JSON.stringify(expected)}), expected)
+})
+
+test('Enhanced LRC still falls back for larger overlaps, untimed words and invalid intervals', () => {
+  for (const rawText of [
+    '[00:21.762]<00:21.762>护<00:22.138><00:22.136>海<00:22.533>',
+    '[00:21.762]护<00:22.137>海<00:22.533>',
+    '[00:21.762]<00:21.761>护<00:22.138><00:22.137>海<00:22.533>',
+    '[00:21.762]<00:22.137>护<00:22.137><00:22.137>海<00:22.533>'
+  ]) {
+    assert.deepEqual(parseLrc(rawText), [{timeMs: 21762, text: '护海'}])
+  }
+  const persisted = [{timeMs: 21762, text: '护海', words: [{text: '护', startTimeMs: 21762, endTimeMs: 22138}, {text: '海', startTimeMs: 22136, endTimeMs: 22533}]}]
+  assert.equal(storedLyricLines({rawText: '[00:21.762]护海', parsedJson: JSON.stringify(persisted)})[0].words, undefined)
+})
 test('built-in comment emotes remain available when the API uses purchase flags; custom packs still honor locks', () => {
   const packs = parseEmotePackages({
     packages: [

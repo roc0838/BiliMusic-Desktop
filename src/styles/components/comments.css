@@ -70,3 +70,41 @@
 :root[data-layout="mobile"][data-keyboard-open] .comments-panel.comments-sheet.mobile-comments .comment-compose{padding:6px 12px}
 @media(max-height:420px){:root[data-keyboard-open] .comments-sheet-handle{height:16px;padding:4px 0}:root[data-keyboard-open] .comments-panel.comments-sheet.mobile-comments .comments-page > header{padding-bottom:8px}:root[data-keyboard-open] .comments-panel.comments-sheet.mobile-comments .comments-page > header h3{font-size:var(--text-16)}}
 .comments-scroll { overflow-anchor:none; }
+
+.comment-pictures { margin: 6px 0 8px; }
+.comment-pictures[data-columns="2"],
+.comment-pictures[data-columns="3"] { display: grid; gap: 6px; }
+.comment-pictures[data-columns="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 216px; }
+.comment-pictures[data-columns="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); max-width: 276px; }
+.comment-pictures .comment-picture {
+  --ui-button-surface: var(--panel-raised);
+  position: relative;
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 8px;
+}
+.comment-picture img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; }
+.comment-pictures[data-columns="1"] .comment-picture {
+  display: grid;
+  place-items: center;
+  min-width: min(44px, 100%);
+  min-height: 44px;
+  max-width: min(240px, 100%);
+  border-radius: 10px;
+}
+.comment-pictures[data-columns="1"] img { width: auto; height: auto; max-width: 100%; max-height: 198px; aspect-ratio: auto; object-fit: contain; }
+.comment-picture-long {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(7, 14, 22, .76);
+  color: #f5f8fc;
+  font-size: var(--text-11);
+  line-height: 1.4;
+}
+@media (hover: hover) { .comment-picture:hover img { filter: brightness(1.09); } }

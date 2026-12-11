@@ -35,7 +35,7 @@ function reset() {
   globalThis.writes = []
   globalThis.api = {
     invoke: async (c, a) => {
-      if (c === 'batch_match_snapshot') {
+      if (c === 'batch_match_prepare') {
         return {session: 'session-1', lyricToken: 'token', protected: false}
       }
       writes.push(a)
@@ -150,12 +150,12 @@ test('linked matching supplies new source data only for an unseen part with a ma
   const unmatched = {...track, id: 'bilibili:BV1GJ411x7h7:3', source: {...track.source, cid: 3}}
   const invoke = api.invoke
   api.invoke = (command, args) => {
-    if (command !== 'batch_match_snapshot') return invoke(command, args)
+    if (command !== 'batch_match_prepare') return invoke(command, args)
     assert.equal(args.allowMissing, true)
     return {session: 'session-1', lyricToken: null, protected: false, trackExists: args.trackId === existing.id}
   }
   api.lyrics = async (_title, _artist, _force, source) => ({candidates: source.cid === 3 ? [] : [lyric]})
-  const result = await matchTracksAutomatically([track, existing, unmatched], new AbortController().signal, () => {}, undefined, true)
+  const result = await matchTracksAutomatically([track, existing, unmatched], new AbortController().signal, () => {}, undefined, {allowNewTracks: true})
   assert.equal(result.matched, 2)
   assert.equal(result.unmatched, 1)
   assert.deepEqual(writes[0].request.newTrack, {id: track.id, bvid: track.source.bvid, cid: 1})

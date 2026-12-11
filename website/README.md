@@ -17,6 +17,20 @@ npm test
 
 配置参考 `.env.example`；Node 22 可用 `node --env-file=.env server.mjs`，其他环境通过进程管理器注入。数据库账号应只拥有独立的 `bilimusic_web` 数据库，不能使用管理员账号。首次启动自动创建所需表。数据库连接密码和限流密钥仅配置在服务器，禁止提交 Git。
 
+### PostgreSQL 音乐词库导入
+
+设置 `DATABASE_URL`，使用启用了 `pg_trgm` 且字符分类支持中文的 UTF-8 PostgreSQL 数据库。以下命令从仓库根目录执行。
+
+```sh
+node website/scripts/import-music-lexicon.mjs
+node website/scripts/import-music-lexicon.mjs --musicbrainz-csv /path/to/canonical_musicbrainz_data.tar.zst
+node website/scripts/import-music-lexicon.mjs --expand-cn-top200
+```
+
+- 默认导入随站点部署的种子词库。也可传入种子目录。版本更新会追加或更新种子记录，保留库中已有的扩展歌曲和别名。
+- MusicBrainz 模式读取 MetaBrainz CC0 canonical metadata，支持 CSV、CSV.gz、Zstandard 压缩的 CSV 和 tar 归档。直接读取 Zstandard 需要 Node.js 22.15+。传入 `-` 可读取标准输入。默认每批最多 5,000 首，按输入顺序处理前 100 万首不同的歌手与歌曲组合，可通过 `--batch-size` 和 `--max-songs` 调整。已提交的批次会保留，失败后可重跑同一个文件。[数据说明与下载](https://musicbrainz.org/doc/Canonical_MusicBrainz_data)
+- 热歌扩展按 QQ 音乐华语歌手榜和网易云音乐热门歌手榜匹配库中已有歌手，每个平台每位歌手读取最多 200 首热歌。单个来源请求失败时会报告并返回非零退出码，其他已提交批次可继续使用。
+
 ## 部署
 
 推荐 Docker + Caddy，单独容器运行，反馈 PostgreSQL 使用独立数据库与角色。示例：

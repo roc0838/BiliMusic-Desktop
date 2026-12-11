@@ -8,6 +8,7 @@ import {chooseImportMatch} from './playlistImportModel'
 import {commandErrorMessage, isConnectionError} from './userErrors'
 import {bindRecommendationSong, failRecommendationMatch} from './recommendations'
 import {externalDesktopPlugins} from './platform'
+import {loadRecognitionUploaderAffinities} from './desktopApi'
 
 export type RecommendationMatchStatus = {
   running: boolean
@@ -102,9 +103,12 @@ export async function runRecommendationMatching(options: {sourceId: string; day:
     }
     remaining--
     try {
-      const choices = await findImportCandidates(importSong(song), run.controller.signal)
-      if (!current()) return 'stopped'
-      const choice = chooseImportMatch(importSong(song), choices)
+      const rankingOptions = {uploaderAffinities: await loadRecognitionUploaderAffinities()}
+      if (!current() || run.controller.signal.aborted) return 'stopped'
+      const target = importSong(song)
+      const choices = await findImportCandidates(target, run.controller.signal, undefined, rankingOptions)
+      if (!current() || run.controller.signal.aborted) return 'stopped'
+      const choice = chooseImportMatch(target, choices, rankingOptions)
       if (choice) {
         try {
           const bound = await bindRecommendationSong(sourceId, day, song.neteaseSongId, choice.track, song.entryRevision, token, 'automatic')

@@ -73,7 +73,7 @@ test('linked-folder selection preserves its toolbar and cards and portals action
   assert.equal(cards[0].querySelector('.result-cover'), cover)
   assert.equal(view.getByText(videos[0].title), title)
   assert.equal(cards[0].querySelector('.result-byline'), byline)
-  assert(view.getByText('已选 0 首'))
+  assert(view.getByText('已选 0 个视频'))
   assert.equal(pill(), null)
 
   const checkbox = view.getByRole('checkbox', {name: '选择 海边来信'})
@@ -81,7 +81,7 @@ test('linked-folder selection preserves its toolbar and cards and portals action
   assert(cover.compareDocumentPosition(checkbox) & window.Node.DOCUMENT_POSITION_FOLLOWING)
   fireEvent.click(checkbox.closest('label'))
   assert.equal(checkbox.checked, true)
-  assert(view.getByText('已选 1 首'))
+  assert(view.getByText('已选 1 个视频（全部分 P）'))
   assert.equal(pill().parentElement, page)
   const bulk = within(pill()).getByRole('group', {name: '视频批量操作'})
   assert.deepEqual(
@@ -99,7 +99,7 @@ test('linked-folder selection preserves its toolbar and cards and portals action
   fireEvent.click(checkbox)
   assert.equal(feedback.isConnected, true)
   assert.equal(pill(), null)
-  assert(view.getByText('已选 0 首'))
+  assert(view.getByText('已选 0 个视频'))
   assert(within(toolbar).getByRole('button', {name: '完成'}))
 })
 

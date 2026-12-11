@@ -727,7 +727,7 @@ fn commit(
             tx.execute("INSERT INTO tracks(id,source_item_id,title,artist,album,cover_url,duration_seconds) VALUES(?1,?1,?2,?3,?4,?5,?6)",params![track.id,track.title,track.artist,track.album,track.cover_url,track.duration_seconds]).map_err(CommandError::database)?;
         }
         if let Some(m) = &entry.metadata {
-            tx.execute("INSERT INTO metadata_overrides(track_id,title,artist,album,cover_url) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(track_id) DO NOTHING",params![track.id,m.title,m.artist,m.album,m.cover_url]).map_err(CommandError::database)?;
+            tx.execute("INSERT INTO metadata_overrides(track_id,title,artist,album,cover_url,source) VALUES(?1,?2,?3,?4,?5,'legacy') ON CONFLICT(track_id) DO NOTHING",params![track.id,m.title,m.artist,m.album,m.cover_url]).map_err(CommandError::database)?;
         }
         if replacement_position.is_some() && positions.contains_key(&track.id) {
             return Err(CommandError::validation("该版本已在歌单中，请选择其他视频"));

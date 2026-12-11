@@ -48,6 +48,65 @@ test('automatic lyrics clean Bilibili part titles and reject unrelated songs, ar
   }
 })
 
+test('automatic lyrics match any credited performer and canonicalize artist aliases', () => {
+  for (const [title, wanted, actual] of [
+    ['珊瑚海', '周杰伦', '周杰伦 / 梁心颐'],
+    ['珊瑚海', '梁心颐、Jay Chou', '周杰伦'],
+    ['如愿', '王菲', 'Faye Wong'],
+    ['泡沫', '邓紫棋', 'G.E.M. 邓紫棋'],
+    ['泡沫', 'G.E.M.', '邓紫棋'],
+    ['修炼爱情', '林俊杰', 'JJ Lin'],
+    ...['/', '、', ',', '，', '&', '×', 'feat.', 'ft.'].map(separator => ['晴天', '周杰伦', `主唱 ${separator}Jay Chou`])
+  ]) {
+    const found = {...candidate, trackName: title, artistName: actual}
+    assert.equal(chooseAutomaticLyrics({...track, title, artist: wanted}, [found]), found)
+  }
+  assert.equal(chooseAutomaticLyrics({...track, title: '晴天', artist: '陈奕迅'}, [{...candidate, trackName: '晴天', artistName: '周杰伦'}]), undefined)
+})
+
+test('OST descriptions and bilingual subtitles permit padded recordings with verified credits', () => {
+  for (const [title, actual, artist] of [
+    ['生生世世爱', '生生世世爱 (《仙剑奇侠传三》电视剧片头曲)', '吴雨霏'],
+    ['生生世世爱', '生生世世爱（电视剧插曲）', '吴雨霏'],
+    ['Self Doubt', 'Self Doubt (自我怀疑)', 'A Singer'],
+    ['如愿', '如愿 (As You Wish)', '王菲']
+  ]) {
+    const video = {...track, title, artist, durationSeconds: 180}
+    const found = {...candidate, trackName: actual, artistName: artist, duration: 200}
+    assert.equal(chooseAutomaticLyrics(video, [found]), found)
+    const closer = {...found, duration: 185}
+    assert.equal(chooseAutomaticLyrics(video, [found, closer]), closer)
+    assert.equal(chooseAutomaticLyrics(video, [{...found, duration: 206}]), undefined)
+  }
+})
+
+test('title-only timing stays strict while artist-credit matches allow twelve percent on longer tracks', () => {
+  const title = 'An Unlisted Song'
+  const found = {...candidate, trackName: title, artistName: 'A Singer', duration: 225}
+  const video = {...track, title, durationSeconds: 200}
+  assert.equal(chooseAutomaticLyrics(video, [found]), undefined)
+  assert.equal(chooseAutomaticLyrics({...video, title: '晴天'}, [{...found, trackName: '晴天', artistName: '周杰伦'}]), undefined)
+  assert.equal(chooseAutomaticLyrics(video, [{...found, duration: 216}])?.duration, 216)
+  assert.equal(chooseAutomaticLyrics({...video, artist: 'A Singer'}, [found]), found)
+  assert.equal(chooseAutomaticLyrics(video, [found], {title, artist: 'A Singer'}), found)
+  const longer = {...video, artist: 'A Singer', durationSeconds: 300}
+  assert.equal(chooseAutomaticLyrics(longer, [{...found, duration: 336}])?.duration, 336)
+  assert.equal(chooseAutomaticLyrics(longer, [{...found, duration: 337}]), undefined)
+})
+
+test('artist and title aliases keep distinct editions, wrong songs, clips and loops out', () => {
+  const video = {...track, title: '晴天', artist: '周杰伦', durationSeconds: 260}
+  const found = {...candidate, trackName: '晴天 (Sunny Day)', artistName: 'Jay Chou'}
+  assert.equal(chooseAutomaticLyrics(video, [found]), found)
+  for (const edition of ['Live', 'Cover', 'Remix', 'Instrumental', '粤语', '加速', '降速', 'Part II', '1 Hour Loop']) {
+    assert.equal(chooseAutomaticLyrics(video, [{...found, trackName: `晴天 (${edition})`}]), undefined)
+  }
+  for (const patch of [{trackName: '晴天以后'}, {artistName: '其他翻唱歌手'}, {duration: 18}, {duration: 3600}]) {
+    assert.equal(chooseAutomaticLyrics(video, [{...found, ...patch}]), undefined)
+  }
+  assert.equal(chooseAutomaticLyrics({...video, title: '晴天 (Live)'}, [found], {title: '晴天', artist: '周杰伦'}), undefined)
+})
+
 test('similarly matched automatic lyrics prefer QQ, then NetEase, regardless of response order', () => {
   const qq = {...candidate, provider: 'qq', duration: 262}
   const netease = {...candidate, provider: 'netease', duration: 260, translatedLyrics: '[00:01.00]translation', romanizedLyrics: '[00:01.00]romanization'}
@@ -148,10 +207,10 @@ test('automatic lookup searches the extracted metadata and saves once', async ()
 })
 
 test('one failed orientation can try the other without accepting unrelated metadata', async () => {
-  const result = await automaticLookup({...track, title: '田馥甄 - 小幸运'}, candidate, {failFirst: true})
+  const result = await automaticLookup({...track, title: '未知曲名 - 未收录歌手'}, {...candidate, trackName: '未收录歌手', artistName: '未知曲名'}, {failFirst: true})
   assert.deepEqual(result.queries, [
-    {title: '田馥甄', artist: '小幸运'},
-    {title: '小幸运', artist: '田馥甄'}
+    {title: '未知曲名', artist: '未收录歌手'},
+    {title: '未收录歌手', artist: '未知曲名'}
   ])
   assert.equal(result.writes, 1)
 })

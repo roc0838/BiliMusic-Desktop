@@ -20,6 +20,7 @@ export const SyncedVideo = memo(function SyncedVideo({
   active,
   suspended = false,
   onReady,
+  onFailed,
   onReload
 }: {
   src: string
@@ -30,6 +31,7 @@ export const SyncedVideo = memo(function SyncedVideo({
   active: boolean
   suspended?: boolean
   onReady: (src: string) => void
+  onFailed: (issue: PlaybackIssue) => void
   onReload: (compatible: boolean) => Promise<boolean | void>
 }) {
   const ref = useRef<HTMLVideoElement>(null)
@@ -86,7 +88,13 @@ export const SyncedVideo = memo(function SyncedVideo({
     let startupFrames = 0
     let frameWait: {since: number; position: number} | undefined
     let stoppedForStall = false
+    let mediaIssue: PlaybackIssue | undefined
     const bufferedFrames = legacyAvc ? createBufferedFrameWatch() : undefined
+    const recoverMedia = (issue: PlaybackIssue) => {
+      void recovery.current?.recover().then(recovered => {
+        if (recovered === false && !disposed && activeRef.current) onFailed(issue)
+      })
+    }
     const canRevealFrame = () => {
       const status = usePlayerStore.getState().status
       return !disposed && !document.hidden && activeRef.current && !pendingAlignment && !video.seeking && !video.error && video.readyState >= 2 && (!waitForCompositor || (status !== 'resolving' && status !== 'buffering'))
@@ -120,9 +128,7 @@ export const SyncedVideo = memo(function SyncedVideo({
         return
       }
       if (video.error) {
-        if (force) {
-          void recovery.current?.recover()
-        }
+        if (force && mediaIssue) recoverMedia(mediaIssue)
         return
       }
       const time = playbackClock()
@@ -150,7 +156,7 @@ export const SyncedVideo = memo(function SyncedVideo({
         const issue = reportVideoIssue(trace, playbackIssue('video-decode', null, '当前视频画面无法解码，声音会继续播放', 'video_stalled'))
         if (useLegacyAvc) {
           trace.emit('recovery', 'failed', {code: issue.code})
-          setError(issue)
+          onFailed(issue)
         } else {
           trace.emit('recovery', 'started')
           setLegacyAvcSource(src)
@@ -176,8 +182,10 @@ export const SyncedVideo = memo(function SyncedVideo({
     const failed = () => {
       if (disposed || video.error?.code === 1) return
       const code = video.error?.code
-      setError(reportVideoIssue(trace, playbackIssue(code === 3 || code === 4 ? 'video-decode' : 'video-buffer', null, code === 3 ? '视频解码失败，请重新加载' : code === 4 ? '视频线路或编码不可用，请重新加载' : '视频加载失败，请重试', `html_media:${code}`)))
-      if (!document.hidden && activeRef.current) void recovery.current?.recover()
+      const issue = reportVideoIssue(trace, playbackIssue(code === 3 || code === 4 ? 'video-decode' : 'video-buffer', null, code === 3 ? '视频解码失败，请重新加载' : code === 4 ? '视频线路或编码不可用，请重新加载' : '视频加载失败，请重试', `html_media:${code}`))
+      mediaIssue = issue
+      setError(issue)
+      if (!document.hidden && activeRef.current) recoverMedia(issue)
     }
     document.addEventListener('visibilitychange', visibility)
     for (const event of events) video.addEventListener(event, ready)
@@ -206,7 +214,7 @@ export const SyncedVideo = memo(function SyncedVideo({
       video.removeAttribute('src')
       video.load()
     }
-  }, [src, videoUrl, retry, onReady, diagnostic, codecs, legacyAvc, useLegacyAvc, track.source.bvid, track.source.cid])
+  }, [src, videoUrl, retry, onReady, onFailed, diagnostic, codecs, legacyAvc, useLegacyAvc, track.source.bvid, track.source.cid])
   useEffect(() => {
     activeRef.current = active && !suspended
     if (activeRef.current) syncRef.current(true)

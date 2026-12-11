@@ -15,12 +15,17 @@ import {createContributorsService, isGitHubLogin} from './contributors.mjs'
 import {apkDownloadPath, apkDownloadPrefix, serveApk} from './apk-downloads.mjs'
 import {initializeDownloadStats, recordDownload, getDownloadStats} from './downloads.mjs'
 import {createPluginWriteLimiter, createPublishedPluginLookup, getPluginStats, initializePluginStats, readPluginStatsRequest, recordPluginDownloads, savePluginRating, validateDownloadReceipts, validateRating} from './plugin-stats.mjs'
+import {createLexiconBackend} from './music-lexicon-pg.mjs'
 
 const port = Number(process.env.PORT || 3180)
 const origin = new URL(process.env.PUBLIC_ORIGIN || `http://localhost:${port}`).origin
 const root = resolve(fileURLToPath(new URL('./public/', import.meta.url)))
 const pluginRegistry = resolve(process.env.PLUGIN_REGISTRY_PATH || resolve(root, 'plugin-registry'))
 const pluginRegistryMetadataFiles = new Set(['index.json', 'catalog.json', 'index-v2.json', 'catalog-v2.json', 'index-v3.json', 'catalog-v3.json', 'trust.json', 'index-v4.json', 'catalog-v4.json', 'trust-desktop.json'])
+const musicLexiconFiles = new Map([
+  ['/music-lexicon/manifest.json', {type: 'application/json; charset=utf-8', cache: 'no-cache'}],
+  ['/music-lexicon/lexicon-v1.json.gz', {type: 'application/gzip', cache: 'public, max-age=86400'}]
+])
 const publisherName = '[a-z](?:[a-z0-9-]{0,46}[a-z0-9])?'
 const pluginName = `${publisherName}\\.${publisherName}`
 const pluginPagePath = new RegExp(`^/plugins(?:/${pluginName}|/authors/${publisherName})?/?$`)
@@ -51,6 +56,7 @@ function clientAddressHash(req) {
   return createHmac('sha256', process.env.IP_HASH_SECRET).update(clientAddress(req)).digest('hex')
 }
 const handleFeedbackAdmin = createFeedbackAdmin({pool, origin, clientAddress})
+const lexicon = createLexiconBackend({pool, clientAddress, onDatabaseError: error => console.error('Music lexicon database:', error.code || error.name)})
 let activeFeedbackUploads = 0
 async function housekeeping() {
   if (!pool) return
@@ -64,6 +70,7 @@ contributors.refresh().catch(() => {})
 const cleanup = setInterval(() => {
   housekeeping().catch(() => console.error('Feedback cleanup failed'))
   contributors.refresh().catch(() => {})
+  lexicon.startSync()
 }, 3600000)
 cleanup.unref()
 const mime = {
@@ -93,6 +100,10 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify(data))
   }
   try {
+    const rawPath = req.url.split('?', 1)[0]
+    if (rawPath === '/api/v1/lexicon/recognize') return await lexicon.handleRecognize(req, res)
+    const lexiconFile = musicLexiconFiles.get(rawPath)
+    if (!lexiconFile && /^\/music-lexicon(?:[/\\]|$)/.test(rawPath)) throw new HttpError(404, '页面不存在。')
     // Versioned API leaves room for future account/sync services; retain original paths for existing clients.
     const path = new URL(req.url, 'http://localhost').pathname.replace(/^\/api\/v1(?=\/)/, '/api')
     if (path === '/api/feedback') return json(404, {message: '页面不存在。'})
@@ -286,6 +297,9 @@ const server = http.createServer(async (req, res) => {
     let relative = decodeURIComponent(path).replace(/^\/+/, '')
     let directory = root
     let registryFile = false
+    if (!lexiconFile && (relative === 'music-lexicon' || relative.startsWith('music-lexicon/'))) {
+      throw new HttpError(404, '页面不存在。')
+    }
     if (path === '/') relative = 'index.html'
     if (/^\/admin\/feedback\/?$/.test(path)) relative = 'feedback-admin.html'
     if (pluginPagePath.test(path)) relative = 'plugins.html'
@@ -304,7 +318,7 @@ const server = http.createServer(async (req, res) => {
     if (!file.startsWith(directory + sep) || relative.split('/').some(x => x.startsWith('.'))) throw new HttpError(404, '页面不存在。')
     let info, metadataBytes
     try {
-      if (registryFile && pluginRegistryMetadataFiles.has(relative)) {
+      if (lexiconFile || (registryFile && pluginRegistryMetadataFiles.has(relative))) {
         // Mirrors can preserve mtimes when replacing signed metadata of the same size.
         const metadata = await open(file, 'r')
         try {
@@ -324,14 +338,19 @@ const server = http.createServer(async (req, res) => {
     const etag = metadataBytes ? `"${createHash('sha256').update(metadataBytes).digest('hex')}"` : `W/"${info.size.toString(16)}-${Math.floor(info.mtimeMs).toString(16)}"`
     const isHtml = ext === '.html'
     const isAsset = relative.startsWith('assets/') || Boolean(parsedUrl.searchParams.get('v'))
-    const cacheControl = registryFile ? (relative.startsWith('packages/') ? 'public, max-age=31536000, immutable' : 'no-cache') : adminPage ? 'no-store' : isHtml ? 'no-cache' : isAsset ? 'public, max-age=86400, stale-while-revalidate=604800' : 'public, max-age=3600'
+    const cacheControl = lexiconFile?.cache ?? (registryFile ? (relative.startsWith('packages/') ? 'public, max-age=31536000, immutable' : 'no-cache') : adminPage ? 'no-store' : isHtml ? 'no-cache' : isAsset ? 'public, max-age=86400, stale-while-revalidate=604800' : 'public, max-age=3600')
     const headers = {
-      'Content-Type': mime[ext] || 'application/octet-stream',
+      'Content-Type': lexiconFile?.type ?? (mime[ext] || 'application/octet-stream'),
       'Cache-Control': cacheControl,
       'ETag': etag,
       'Last-Modified': info.mtime.toUTCString()
     }
-    if (req.headers['if-none-match'] === etag) {
+    const ifNoneMatch = req.headers['if-none-match']
+    const lexiconMatch = lexiconFile && ifNoneMatch?.split(',').some(tag => {
+      const candidate = tag.trim().replace(/^W\//, '')
+      return candidate === '*' || candidate === etag
+    })
+    if (ifNoneMatch === etag || lexiconMatch) {
       res.writeHead(304, headers)
       res.end()
       return
@@ -350,7 +369,10 @@ const server = http.createServer(async (req, res) => {
 })
 server.requestTimeout = 60000
 server.headersTimeout = 10000
-server.listen(port, process.env.HOST || '127.0.0.1', () => console.log(`BiliMusic website: http://${process.env.HOST || '127.0.0.1'}:${port}`))
+server.listen(port, process.env.HOST || '127.0.0.1', () => {
+  console.log(`BiliMusic website: http://${process.env.HOST || '127.0.0.1'}:${port}`)
+  lexicon.startSync()
+})
 async function shutdown() {
   clearInterval(cleanup)
   server.close()

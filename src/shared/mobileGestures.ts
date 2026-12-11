@@ -252,7 +252,9 @@ export function installMobileGestures() {
   document.addEventListener(
     'click',
     event => {
-      if (event.detail && performance.now() < suppressUntil && (event.target as Element).closest && !(event.target as Element).closest('.action-menu-panel,.track-context-menu')) {
+      // A long press can mount a menu under the finger before the browser
+      // synthesizes its click. A separate tap resets suppression on touchstart.
+      if (event.detail && performance.now() < suppressUntil) {
         event.preventDefault()
         event.stopImmediatePropagation()
         suppressUntil = 0

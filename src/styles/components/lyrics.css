@@ -1,8 +1,8 @@
 /* Shared lyrics component styles; layout/platform variants stay next to their controls. */
 .lyrics-scroll { font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;font-synthesis:none;mask-image:linear-gradient(transparent 0%,#000 13%,#000 84%,transparent 100%);overflow-anchor:none;--lyric-focus-ease:cubic-bezier(.24,.65,.35,1); }
 .lyric-scroll-content { position:relative;display:flow-root;will-change:transform; }
-.lyrics-scroll::before { height:var(--lyric-spacer-top,var(--lyric-spacer,0px)); }
-.lyrics-scroll::after { height:var(--lyric-spacer-bottom,var(--lyric-spacer,0px)); }
+.lyrics-scroll::before { height:calc(var(--lyric-spacer-top,var(--lyric-spacer,0px)) + var(--lyric-window-top,0px)); }
+.lyrics-scroll::after { height:calc(var(--lyric-spacer-bottom,var(--lyric-spacer,0px)) + var(--lyric-window-bottom,0px)); }
 .lyrics-scroll p {
   --lyric-focus-blur:var(--lyric-blur,0px);
   font-size:clamp(20px,2.3vw,30px);

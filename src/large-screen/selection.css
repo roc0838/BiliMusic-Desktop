@@ -4,9 +4,11 @@
 .large-linked-selection { margin-block:10px; }
 .large-linked-selection > span { color:var(--muted);font-size:var(--text-rem-0-9); }
 [data-layout="large"] .large-linked-selection .track-selection-done { color:var(--cyan); }
-.large-linked-tracks[data-track-selecting] { padding-bottom:var(--large-target); }
+.large-tracks[data-track-selecting] { padding-bottom:var(--large-target); }
 .large-match-track-list .large-match-track-art { display:block;flex:0 0 56px;width:56px;height:42px; }
 .large-match-track-art > .artwork { width:100%;height:100%;border-radius:8px; }
 .large-linked-picker .playlist-destinations { display:grid;gap:8px; }
 .large-linked-picker .playlist-destinations > button { display:grid;grid-template-columns:40px minmax(0,1fr) 24px;gap:12px;align-items:center;text-align:left; }
 .large-linked-picker .playlist-destinations > button small { display:block;color:var(--muted); }
+
+.large-track-main[aria-checked="true"] .large-track-number { color:var(--cyan); }

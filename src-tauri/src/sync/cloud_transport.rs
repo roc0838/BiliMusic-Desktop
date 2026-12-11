@@ -14,6 +14,7 @@ pub(super) struct Remote {
     pub creators: bool,
     pub creator_groups: bool,
     pub wide_lyric_bias: bool,
+    pub lyric_bias_source: bool,
 }
 pub fn endpoint(_c: &Config) -> Result<String, String> {
     Ok(format!("{}/vault", cloud()))
@@ -24,38 +25,48 @@ const CLOUD_FORMAT_GROUPS: &str = "creator-groups";
 const CLOUD_FORMAT_TRACKS: &str = "track-checkpoints";
 const CLOUD_FORMAT_CHECKPOINTS: &str = "checkpoints";
 const WIDE_LYRIC_BIAS_HEADER: &str = "x-bilimusic-lyric-bias";
+const LYRIC_BIAS_SOURCE_HEADER: &str = "x-bilimusic-lyric-bias-source";
 pub const CLOUD: &str = "https://bilimusic.cn/api/sync/v1";
 
 fn legacy_bias(bias: i64) -> i64 {
     bias.clamp(-30_000, 30_000)
 }
 
-pub(super) fn project_lyric_bias(snapshot: &mut Snapshot) {
+pub(super) fn project_lyric_bias(snapshot: &mut Snapshot, wide: bool, source: bool) {
     for lyric in snapshot.records.values_mut().filter(|r| r.kind == "lyric") {
-        if let Some(bias) = lyric.fields.get("biasMs").and_then(Value::as_i64) {
+        if !wide && let Some(bias) = lyric.fields.get("biasMs").and_then(Value::as_i64) {
             lyric
                 .fields
                 .insert("biasMs".into(), legacy_bias(bias).into());
         }
+        if !source {
+            lyric.fields.remove("biasSource");
+        }
     }
 }
 
-pub(super) fn restore_local_lyric_bias(snapshot: &mut Snapshot, local: &Snapshot) {
+pub(super) fn restore_local_lyric_bias(
+    snapshot: &mut Snapshot,
+    local: &Snapshot,
+    wide: bool,
+    source: bool,
+) {
     for (key, lyric) in local.records.iter().filter(|(_, r)| r.kind == "lyric") {
         let Some(bias) = lyric.fields.get("biasMs").and_then(Value::as_i64) else {
             continue;
         };
-        if bias == legacy_bias(bias) {
-            continue;
-        }
+        let projected_bias = if wide { bias } else { legacy_bias(bias) };
         if let Some(merged) = snapshot.records.get_mut(key).filter(|r| r.kind == "lyric") {
             let same_selection = ["provider", "providerLyricId", "manual"]
                 .iter()
                 .all(|field| merged.fields.get(*field) == lyric.fields.get(*field));
             if same_selection
-                && merged.fields.get("biasMs").and_then(Value::as_i64) == Some(legacy_bias(bias))
+                && merged.fields.get("biasMs").and_then(Value::as_i64) == Some(projected_bias)
             {
                 merged.fields.insert("biasMs".into(), bias.into());
+                if !source && let Some(value) = lyric.fields.get("biasSource") {
+                    merged.fields.insert("biasSource".into(), value.clone());
+                }
             }
         }
     }
@@ -89,47 +100,39 @@ fn http_error(s: StatusCode) -> String {
     }
 }
 pub async fn read(c: &Config, s: &Secret) -> Result<Remote, String> {
-    let mut response = auth(client()?.get(endpoint(c)?), c, s)
-        .header(CLOUD_FORMAT_HEADER, CLOUD_FORMAT_GROUPS)
-        .header(WIDE_LYRIC_BIAS_HEADER, "wide")
-        .send()
+    let http = client()?;
+    let endpoint = endpoint(c)?;
+    let read_format = |format| {
+        auth(http.get(&endpoint), c, s)
+            .header(CLOUD_FORMAT_HEADER, format)
+            .header(WIDE_LYRIC_BIAS_HEADER, "wide")
+            .header(LYRIC_BIAS_SOURCE_HEADER, "1")
+            .send()
+    };
+    let mut response = read_format(CLOUD_FORMAT_GROUPS)
         .await
         .map_err(|_| "无法连接同步服务，请检查网络")?;
-    if matches!(response.status(), StatusCode::OK | StatusCode::NOT_FOUND)
-        && !response.headers().contains_key(CLOUD_FORMAT_HEADER)
-    {
-        response = auth(client()?.get(endpoint(c)?), c, s)
-            .header(CLOUD_FORMAT_HEADER, CLOUD_FORMAT_CREATORS)
-            .header(WIDE_LYRIC_BIAS_HEADER, "wide")
-            .send()
-            .await
-            .map_err(|_| "无法连接同步服务")?;
-    }
-    if matches!(response.status(), StatusCode::OK | StatusCode::NOT_FOUND)
-        && !response.headers().contains_key(CLOUD_FORMAT_HEADER)
-    {
-        response = auth(client()?.get(endpoint(c)?), c, s)
-            .header(CLOUD_FORMAT_HEADER, CLOUD_FORMAT_TRACKS)
-            .header(WIDE_LYRIC_BIAS_HEADER, "wide")
-            .send()
-            .await
-            .map_err(|_| "无法连接同步服务，请检查网络")?;
-    }
-    if matches!(response.status(), StatusCode::OK | StatusCode::NOT_FOUND)
-        && !response.headers().contains_key(CLOUD_FORMAT_HEADER)
-    {
-        response = auth(client()?.get(endpoint(c)?), c, s)
-            .header(CLOUD_FORMAT_HEADER, CLOUD_FORMAT_CHECKPOINTS)
-            .header(WIDE_LYRIC_BIAS_HEADER, "wide")
-            .send()
-            .await
-            .map_err(|_| "无法连接同步服务，请检查网络")?;
+    for format in [
+        CLOUD_FORMAT_CREATORS,
+        CLOUD_FORMAT_TRACKS,
+        CLOUD_FORMAT_CHECKPOINTS,
+    ] {
+        if !matches!(response.status(), StatusCode::OK | StatusCode::NOT_FOUND)
+            || response.headers().contains_key(CLOUD_FORMAT_HEADER)
+        {
+            break;
+        }
+        response = read_format(format).await.map_err(|_| "无法连接同步服务")?;
     }
     let format = response.headers().get(CLOUD_FORMAT_HEADER);
     let wide_lyric_bias = response
         .headers()
         .get(WIDE_LYRIC_BIAS_HEADER)
         .is_some_and(|value| value == "wide");
+    let lyric_bias_source = response
+        .headers()
+        .get(LYRIC_BIAS_SOURCE_HEADER)
+        .is_some_and(|value| value == "1");
     let creator_groups = format.is_some_and(|value| value == CLOUD_FORMAT_GROUPS);
     let creators = creator_groups || format.is_some_and(|value| value == CLOUD_FORMAT_CREATORS);
     let track_positions = creators || format.is_some_and(|value| value == CLOUD_FORMAT_TRACKS);
@@ -144,6 +147,7 @@ pub async fn read(c: &Config, s: &Secret) -> Result<Remote, String> {
             creators,
             creator_groups,
             wide_lyric_bias,
+            lyric_bias_source,
         });
     }
     if response.status() != StatusCode::OK {
@@ -167,6 +171,7 @@ pub async fn read(c: &Config, s: &Secret) -> Result<Remote, String> {
         creators,
         creator_groups,
         wide_lyric_bias,
+        lyric_bias_source,
     })
 }
 pub async fn write(
@@ -181,6 +186,9 @@ pub async fn write(
     let mut request = auth(http.put(url), c, s).header("content-type", "application/json");
     if remote.wide_lyric_bias {
         request = request.header(WIDE_LYRIC_BIAS_HEADER, "wide");
+    }
+    if remote.lyric_bias_source {
+        request = request.header(LYRIC_BIAS_SOURCE_HEADER, "1");
     }
     if !remote.legacy_cloud {
         request = request.header(
@@ -263,16 +271,17 @@ mod live_tests {
                 kind: "lyric".into(),
                 fields: serde_json::from_value(serde_json::json!({
                     "id": "bilibili:BV123:7", "provider": "qq", "providerLyricId": "9",
-                    "biasMs": -96_500, "manual": true,
+                    "biasMs": -96_500, "biasSource": "auto", "manual": true,
                 }))
                 .unwrap(),
             },
         );
         let mut cloud = local.clone();
-        project_lyric_bias(&mut cloud);
+        project_lyric_bias(&mut cloud, false, false);
+        assert!(!cloud.records[key].fields.contains_key("biasSource"));
         assert_eq!(cloud.records[key].fields["biasMs"], -30_000);
         let mut remote_edit = cloud.clone();
-        restore_local_lyric_bias(&mut cloud, &local);
+        restore_local_lyric_bias(&mut cloud, &local, false, false);
         assert_eq!(cloud, local);
         remote_edit
             .records
@@ -280,7 +289,8 @@ mod live_tests {
             .unwrap()
             .fields
             .insert("providerLyricId".into(), "11".into());
-        restore_local_lyric_bias(&mut remote_edit, &local);
+        restore_local_lyric_bias(&mut remote_edit, &local, false, false);
+        assert!(!remote_edit.records[key].fields.contains_key("biasSource"));
         assert_eq!(remote_edit.records[key].fields["biasMs"], -30_000);
     }
 

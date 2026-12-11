@@ -1309,6 +1309,7 @@ class PlaybackService : MediaSessionService() {
         expectedId: String,
         gainDb: Double? = null,
         source: String? = null,
+        gainRevision: Long? = null,
         reply: (String?) -> Unit,
     ) {
         pendingUpgradeUrl = null
@@ -1367,8 +1368,8 @@ class PlaybackService : MediaSessionService() {
             lastPosition = candidate.currentPosition / 1000.0
             lastDuration = candidate.duration.takeIf { it > 0 }?.div(1000.0) ?: lastDuration
             bindMedia(candidate, 0.0)
-            gainDb?.let { outputGain.plan(it) }
-            applyOutput()
+            gainDb?.let { outputGain.plan(it, gainRevision) }
+            applyOutput(smooth = outputGain.active(SystemClock.elapsedRealtime()))
             resetPlaybackWatchdog()
             original.release()
             updateMetadata()
@@ -1828,6 +1829,9 @@ class PlaybackService : MediaSessionService() {
     fun control(
         action: String,
         value: Double = 0.0,
+        settingsRevision: Long? = null,
+        expectedId: String = "",
+        expectedSession: String? = null,
     ) {
         if (stopping) return
         when (action) {
@@ -1915,6 +1919,15 @@ class PlaybackService : MediaSessionService() {
                     player?.rate = playbackRate
                     sourceCandidate?.rate = playbackRate
                     publish()
+                }
+            }
+
+            "loudness-gain" -> {
+                if ((expectedId.isEmpty() || expectedId == id) &&
+                    (expectedSession == null || expectedSession == lyricSession()) &&
+                    outputGain.plan(value, settingsRevision)
+                ) {
+                    applyOutput(smooth = true)
                 }
             }
 

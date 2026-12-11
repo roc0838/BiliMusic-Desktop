@@ -48,5 +48,5 @@ export function normalizeNativeSnapshot(state: NativeAudioState): PlayerSnapshot
   }
 }
 
-export type NativeControlAction = 'mix-with-others' | 'loudness' | 'pause' | 'resume' | 'resume-user' | 'stop' | 'next' | 'previous' | 'seek' | 'rate' | 'volume' | 'sleepStart' | 'sleepRepeat' | 'sleepDismiss' | 'sleepCancel' | 'videoFullscreen' | 'keyboard' | 'keepAwake' | 'largeScreen'
+export type NativeControlAction = 'mix-with-others' | 'loudness' | 'loudness-gain' | 'pause' | 'resume' | 'resume-user' | 'stop' | 'next' | 'previous' | 'seek' | 'rate' | 'volume' | 'sleepStart' | 'sleepRepeat' | 'sleepDismiss' | 'sleepCancel' | 'videoFullscreen' | 'keyboard' | 'keepAwake' | 'largeScreen'
 export type ControlCommand = {action: NativeControlAction; value?: number}

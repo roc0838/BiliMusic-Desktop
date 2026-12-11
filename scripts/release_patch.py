@@ -419,7 +419,10 @@ def publish_patch(args, bundle):
     with publish_release.timed_stage('releasePreflight' if args.dry_run else 'publishPatch'):
         report = publish_release.local_main(publisher_args(args, bundle, *arguments))
     if args.dry_run:
-        summarize(f'Gitee 容量预检通过。现有 {report["releaseAttachmentBytes"]:,} B，新增 {report["additionalBytes"]:,} B，预计合计 {report["projectedBytes"]:,} B。')
+        summary = f'Gitee 容量预检通过。现有 {report["releaseAttachmentBytes"]:,} B，新增 {report["additionalBytes"]:,} B，预计合计 {report["projectedBytes"]:,} B。'
+        if tags := report.get('wouldPruneReleases'):
+            summary += f'正式发布时需先清理 {", ".join(tags)} 的失效附件。共可回收 {report["reclaimableBytes"]:,} B。'
+        summarize(summary)
     else:
         if (bundle / 'staged-ohos.json').exists():
             staged = read_json(bundle / 'staged-ohos.json')

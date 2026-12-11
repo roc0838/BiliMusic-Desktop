@@ -89,7 +89,7 @@ export function MetadataDialog({track, onClose, onSaved, renderDialog}: {readonl
     setCatalog([])
     setSelectedCatalogId(null)
     try {
-      const results = await searchMetadataCatalog(lookupTitle.trim(), lookupArtist.trim(), source, track.source)
+      const results = await searchMetadataCatalog(lookupTitle.trim(), lookupArtist.trim(), source, track.source, track.durationSeconds)
       if (request !== catalogRequest.current || editEpoch !== accountEpoch()) {
         return
       }

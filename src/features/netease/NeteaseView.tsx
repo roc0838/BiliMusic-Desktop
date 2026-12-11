@@ -4,6 +4,7 @@
  */
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {Artwork} from '../../shared/Artwork'
+import {Select} from '../../shared/Select'
 import {ArrowLeft, Check, CircleAlert, Cloud, Disc, FolderHeart, ListMusic, ListPlus, LoaderCircle, LogIn, Music2, Play, RefreshCw, Sparkles} from '../../shared/icons'
 import {usePlayerStore} from '../player/playerStore'
 import {NeteaseLoginDialog} from '../account/NeteaseLoginDialog'
@@ -279,10 +280,13 @@ export function NeteaseView({active, onClose}: Props) {
 
       {accounts.length > 1 && (
         <div className="netease-account-picker">
-          <label htmlFor="netease-account">账号</label>
-          <select id="netease-account" value={accountId} onChange={event => setAccountId(event.target.value)}>
-            {accounts.map(item => <option key={item.id} value={item.id}>{item.label || item.nickname}</option>)}
-          </select>
+          <Select
+            id="netease-account"
+            label="网易云账号"
+            value={accountId}
+            options={accounts.map(item => ({value: item.id, label: item.label || item.nickname}))}
+            onChange={setAccountId}
+          />
         </div>
       )}
 

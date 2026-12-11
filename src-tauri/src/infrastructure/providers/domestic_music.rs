@@ -470,6 +470,18 @@ pub async fn qq_lyrics(client: &Client, origin: &str, id: i64) -> Result<MusicLy
 mod tests {
     use super::*;
     #[test]
+    fn qq_qrc_keeps_both_boundaries_when_adjacent_words_overlap_by_one_ms() {
+        // Two boundaries from 星辰大海 (songID 293695482), including a space
+        // inside the English word and a one-millisecond gap on its other side.
+        assert_eq!(
+            normalize_qq_lyric("[21762,771]护(21762,376)海(22137,396)\n[32445,1175]To (32445,184)your (32628,238)eyes(32867,753)"),
+            Some(concat!(
+                "[00:21.762]<00:21.762>护<00:22.138><00:22.137>海<00:22.533>\n",
+                "[00:32.445]<00:32.445>To <00:32.629><00:32.628>your <00:32.866><00:32.867>eyes<00:33.620>"
+            ).into())
+        );
+    }
+    #[test]
     fn qq_qrc_literal_quotes_do_not_truncate_later_lyrics() {
         let content = "[ti:test]\n[0,1000]credit \"producer\"(0,1000)\n[1000,1000]first \"word\"(1000,1000)\n[241000,1000]final(241000,1000)";
         let xml = format!(

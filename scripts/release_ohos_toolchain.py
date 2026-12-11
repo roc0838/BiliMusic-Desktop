@@ -1,16 +1,21 @@
 """Transfer the private HarmonyOS SDK and protect it in GitHub's shared cache."""
 import contextlib
 import hashlib
+import http.client
 import json
 import os
 import re
 import secrets
+import ssl
 import stat
 import tarfile
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path, PurePosixPath
+from urllib.parse import urlsplit
 
 from publish_release import connect_release_ssh, require
 from release_changelog import ROOT
@@ -18,6 +23,8 @@ from release_changelog import ROOT
 
 REMOTE_DIRECTORY = PurePosixPath('/opt/bilimusic-ci-toolchains/ohos')
 PIN_FILE = ROOT / 'platforms/ohos/cli-toolchain-pin.json'
+DEFAULT_GITHUB_REPO = 'licpp/bilimusic-ci-toolchains'
+GITHUB_TRANSFER_ERRORS = (urllib.error.URLError, ConnectionError, TimeoutError, ssl.SSLError, http.client.HTTPException)
 TRANSFER_CHUNK = 1024 * 1024
 SFTP_PART_BYTES = 32 * TRANSFER_CHUNK
 SFTP_WORKERS = 16
@@ -48,6 +55,54 @@ def verify_archive(path, pin):
     with path.open('rb') as source:
         sha256 = hashlib.file_digest(source, 'sha256').hexdigest()
     require(sha256 == pin['sha256'], 'HarmonyOS toolchain archive SHA-256 mismatch')
+
+
+class GitHubReleaseRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urlsplit(newurl)
+        require(target.scheme == 'https', 'HarmonyOS toolchain GitHub redirect must use HTTPS')
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and target.netloc != urlsplit(req.full_url).netloc:
+            redirected.remove_header('Authorization')
+        return redirected
+
+
+def fetch_toolchain_from_github(destination, pin, token, repo=None):
+    if repo is None:
+        repo = os.getenv('OHOS_TOOLCHAIN_REPO') or DEFAULT_GITHUB_REPO
+    require(re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo), 'OHOS_TOOLCHAIN_REPO must be owner/repo')
+    tag = f"ohos-{pin['sdkVersion']}"
+    release_url = f'https://api.github.com/repos/{repo}/releases/tags/{tag}'
+    headers = {'Authorization': f'Bearer {token}', 'X-GitHub-Api-Version': '2022-11-28',
+               'User-Agent': 'BiliMusic-Release'}
+    opener = urllib.request.build_opener(GitHubReleaseRedirectHandler())
+    for attempt in range(3):
+        try:
+            request = urllib.request.Request(release_url, headers=headers | {'Accept': 'application/vnd.github+json'})
+            with opener.open(request, timeout=30) as response:
+                release = json.load(response)
+            asset = next((entry for entry in release.get('assets', []) if entry['name'] == pin['filename']), None)
+            require(asset is not None, 'Pinned HarmonyOS toolchain asset missing from GitHub release')
+            size = pin['bytes']
+            require(asset['size'] == size, 'HarmonyOS toolchain GitHub asset size mismatch')
+            url = urlsplit(asset['url'])
+            require((url.scheme, url.netloc) == ('https', 'api.github.com'), 'Invalid HarmonyOS toolchain GitHub asset URL')
+            request = urllib.request.Request(asset['url'], headers=headers | {'Accept': 'application/octet-stream'})
+            with atomic_file(destination) as temporary:
+                with opener.open(request, timeout=30) as source, temporary.open('wb') as target:
+                    received = 0
+                    while chunk := source.read(TRANSFER_CHUNK):
+                        received += len(chunk)
+                        require(received <= size, 'Oversized HarmonyOS toolchain GitHub archive')
+                        target.write(chunk)
+                    if received != size:
+                        raise http.client.IncompleteRead(b'', size - received)
+                verify_archive(temporary, pin)
+            return
+        except GITHUB_TRANSFER_ERRORS:
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
 
 
 def check_remote_archive(sftp, remote, size):
@@ -111,6 +166,24 @@ def fetch_toolchain(destination, host, user):
         verify_archive(temporary, pin)
 
 
+def fetch_pinned_archive(archive, pin, host, user):
+    token = os.getenv('OHOS_TOOLCHAIN_GITHUB_TOKEN')
+    if token:
+        start = time.monotonic()
+        try:
+            fetch_toolchain_from_github(archive, pin, token)
+        except GITHUB_TRANSFER_ERRORS as error:
+            reason = f'HTTP {error.code}' if isinstance(error, urllib.error.HTTPError) else 'network error'
+            message = f'HarmonyOS toolchain download from private GitHub release failed ({reason}).'
+            if not (host and user):
+                raise RuntimeError(f'{message} Configure release SSH host and user for SFTP fallback.') from None
+            print(f'Warning: {message} Falling back to Aliyun SFTP.', flush=True)
+        else:
+            print(f'Fetched HarmonyOS toolchain from private GitHub release in {time.monotonic() - start:.1f}s', flush=True)
+            return
+    fetch_toolchain(archive, host, user)
+
+
 def cache_key(pin):
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -145,15 +218,16 @@ def crypt_archive(source, destination, pin, *, encrypt):
 
 
 def install_toolchain(cache, destination, host, user):
-    from cryptography.exceptions import InvalidTag
-
     pin = toolchain_pin()
+    cache_enabled = bool(os.getenv('RELEASE_SSH_PRIVATE_KEY'))
     require(not os.path.lexists(destination), 'HarmonyOS toolchain destination already exists')
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
         archive = Path(directory) / pin['filename']
         restored = False
-        if cache.is_file():
+        if cache_enabled and cache.is_file():
+            from cryptography.exceptions import InvalidTag
+
             try:
                 crypt_archive(cache, archive, pin, encrypt=False)
                 verify_archive(archive, pin)
@@ -161,8 +235,9 @@ def install_toolchain(cache, destination, host, user):
             except (InvalidTag, ValueError):
                 print('HarmonyOS toolchain cache could not be verified. Fetching the pinned archive.', flush=True)
         if not restored:
-            fetch_toolchain(archive, host, user)
-            crypt_archive(archive, cache, pin, encrypt=True)
+            fetch_pinned_archive(archive, pin, host, user)
+            if cache_enabled:
+                crypt_archive(archive, cache, pin, encrypt=True)
         contents = Path(directory) / 'deveco'
         contents.mkdir()
         with tarfile.open(archive, 'r:gz') as package:

@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
-import {randomInt} from 'node:crypto'
+import {createHash, randomInt} from 'node:crypto'
+import {request} from 'node:http'
 import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 import {dirname, resolve} from 'node:path'
@@ -28,6 +29,58 @@ async function startTestServer(port, env = {}) {
   proc.kill()
   throw new Error('Test server failed to start')
 }
+
+test('music lexicon serves only the two published assets with SHA-256 validators', async () => {
+  const port = randomInt(33880, 34080)
+  const proc = await startTestServer(port)
+  const base = `http://127.0.0.1:${port}/music-lexicon`
+  try {
+    const manifest = JSON.parse(await readFile(resolve(siteDir, 'public/music-lexicon/manifest.json'), 'utf8'))
+    for (const [name, type, cache] of [
+      ['manifest.json', 'application/json; charset=utf-8', 'no-cache'],
+      ['lexicon-v1.json.gz', 'application/gzip', 'public, max-age=86400']
+    ]) {
+      const bytes = await readFile(resolve(siteDir, 'public/music-lexicon', name))
+      const hash = createHash('sha256').update(bytes).digest('hex')
+      const etag = `"${hash}"`
+      const url = `${base}/${name}`
+      const response = await fetch(url + '?v=example')
+      assert.equal(response.status, 200, name)
+      assert.equal(response.headers.get('content-type'), type)
+      assert.equal(response.headers.get('cache-control'), cache)
+      assert.equal(response.headers.get('etag'), etag)
+      assert.equal(response.headers.get('content-encoding'), null)
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes)
+      if (name === manifest.file) {
+        assert.equal(hash, manifest.sha256)
+        assert.equal(bytes.length, manifest.size)
+      }
+      const conditional = await fetch(url, {headers: {'If-None-Match': `"different", W/${etag}`}})
+      assert.equal(conditional.status, 304)
+      assert.equal(conditional.headers.get('etag'), etag)
+      assert.equal(conditional.headers.get('cache-control'), cache)
+      assert.equal(await conditional.text(), '')
+      const head = await fetch(url, {method: 'HEAD'})
+      assert.equal(head.status, 200)
+      assert.equal(head.headers.get('etag'), etag)
+      assert.equal(await head.text(), '')
+    }
+    for (const suffix of ['', '/', '/lexicon-v2.json.gz', '/internal.txt', '/.env', '/%6Danifest.json', '/sub%2F..%2Fmanifest.json', '/%zz']) {
+      assert.equal((await fetch(base + suffix)).status, 404, suffix)
+    }
+    const traversalStatus = await new Promise((resolve, reject) => {
+      const req = request({host: '127.0.0.1', port, path: '/music-lexicon/../api/policy'}, response => {
+        response.resume()
+        resolve(response.statusCode)
+      })
+      req.on('error', reject)
+      req.end()
+    })
+    assert.equal(traversalStatus, 404)
+  } finally {
+    proc.kill()
+  }
+})
 
 test('feedback admin serves the copy button and its versioned assets', async () => {
   const port = randomInt(33680, 33880)
@@ -97,6 +150,9 @@ test('home and market serve the new plugin sections with versioned assets', asyn
   try {
     const home = await (await fetch(url)).text()
     assert.match(home, /id="features"[\s\S]*id="plugins"[\s\S]*id="download"/)
+    assert.equal([...home.matchAll(/<img src="\/assets\/qq-community\.jpg\?v=2" alt="BiliMusic QQ 2 群二维码（群号 1137265499）" width="576" height="1024"/g)].length, 2)
+    for (const id of ['copy-qq-btn', 'copy-qq-modal-btn']) assert.ok(home.includes(`id="${id}" data-qq="1137265499"`))
+    assert.match(home, /class="qr-dialog-actions">\s*<a [^>]*href="https:\/\/qm\.qq\.com\/q\/zZSxVQpwf6" target="_blank" rel="noopener noreferrer">打开 QQ 加群 ↗<\/a>/)
     assert.match(home, /开放插件生态/)
     assert.match(home, /隔离沙箱中按声明授权运行/)
     assert.match(home, /官方与社区插件清晰署名/)
@@ -112,7 +168,7 @@ test('home and market serve the new plugin sections with versioned assets', asyn
     assert.deepEqual(commands, ['npm install @bilimusic/plugin-sdk @bilimusic/plugin-tools', 'npx bilimusic-plugin init my-plugin --id author.my-plugin --min-app-version 0.5.0', 'npx bilimusic-plugin dev my-plugin', 'npx bilimusic-plugin publish my-plugin --release-url &lt;GitHub Release .bmplugin URL&gt;'])
 
     for (const [page, asset, content] of [
-      [home, 'style.css?v=contributors-3', /\.plugin-capabilities/],
+      [home, 'style.css?v=qq-group-2', /\.plugin-capabilities/],
       [home, 'app.js?v=contributors-2', /copy-command\.js\?v=1/],
       [market, 'style.css?v=contributors-3', /\.command-copy/],
       [market, 'plugins.css?v=7', /\.plugin-ownership-badge/],

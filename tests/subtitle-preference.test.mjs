@@ -23,9 +23,10 @@ const output = await build({
           playerStore: 'export const usePlayerStore=selector=>selector(usePlayerStore.getState());usePlayerStore.getState=()=>({current:fixture.track,durationSeconds:180,progressSeconds:1});',
           desktopApi: 'export const inDesktopShell=true;export const getStoredLyrics=(...args)=>fixture.invoke("lyrics",args);export const commandErrorMessage=String;',
           mediaSources: 'export const getSubtitles=(...args)=>fixture.invoke("choices",args);export const getSubtitleLines=(...args)=>fixture.invoke("lines",args);',
-          offlinePlayback: 'export const useOfflinePlayback=selector=>selector(useOfflinePlayback.getState());useOfflinePlayback.getState=()=>({offline:fixture.offline});'
+          offlinePlayback: 'export const isPlaybackOffline=offline=>offline;export const useOfflinePlayback=selector=>selector(useOfflinePlayback.getState());useOfflinePlayback.getState=()=>({offline:fixture.offline});',
+          useAutoLyricAlignment: 'export const useAutoLyricAlignment=options=>fixture.alignment(options);'
         }
-        builder.onResolve({filter: /^(?:react|@tanstack\/react-query)$|\/(playerStore|desktopApi|mediaSources|offlinePlayback)$/}, ({path}) => ({path: path.split('/').at(-1), namespace: 'fixture'}))
+        builder.onResolve({filter: /^(?:react|@tanstack\/react-query)$|\/(playerStore|desktopApi|mediaSources|offlinePlayback|useAutoLyricAlignment)$/}, ({path}) => ({path: path.split('/').at(-1), namespace: 'fixture'}))
         builder.onLoad({filter: /.*/, namespace: 'fixture'}, ({path}) => ({contents: modules[path]}))
       }
     }
@@ -46,6 +47,9 @@ new Function('require', 'module', 'exports', 'fixture', output.outputFiles[0].te
   },
   get offline() {
     return Boolean(context.offline)
+  },
+  alignment(options) {
+    context.alignment = options
   },
   invoke(name, args) {
     context.calls.push([name, ...args])
@@ -140,6 +144,22 @@ test('the car preference can be turned off while matched lyrics are in use', () 
   assert.equal(next.preferred, false)
   assert.equal(next.active, false)
   assert.ok(context.requested.filter(request => !request.queryKey.includes('subtitle-stored-lyrics')).every(request => !request.enabled))
+})
+
+test('playback enables background alignment with timed lyrics and pauses it for subtitles or offline playback', () => {
+  const {render} = mount()
+  render()
+  assert.equal(context.alignment.enabled, false)
+  context.lyrics = matched
+  assert.equal(render().active, false)
+  assert.equal(context.alignment.enabled, true)
+  render().toggle()
+  assert.equal(render().active, true)
+  assert.equal(context.alignment.enabled, false)
+  render().toggle()
+  context.offline = true
+  render()
+  assert.equal(context.alignment.enabled, false)
 })
 
 test('offline playback loads saved lyrics and lets the listener switch between locally available subtitle tracks', () => {

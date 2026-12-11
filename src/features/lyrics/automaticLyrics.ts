@@ -6,7 +6,7 @@ import {usePlayerStore} from '../player/playerStore'
 import {useOfflinePlayback} from '../player/offlinePlayback'
 import {candidateLines} from '../../domain/lrc'
 
-import {songQueries} from '../../domain/songIdentity'
+import {resolveSongQueries} from '../../services/songRecognition'
 
 export {chooseAutomaticLyrics} from '../../domain/automaticLyrics'
 import {chooseAutomaticLyrics} from '../../domain/automaticLyrics'
@@ -17,19 +17,21 @@ export function startAutomaticLyrics() {
   const attempted = new Map<string, number>()
   let timer: ReturnType<typeof setTimeout> | undefined
   let scheduled = ''
+  let pending: AbortController | undefined
   const keyFor = (track: Track) => `${accountEpoch()}:${JSON.stringify([track.id, track.title, track.artist, track.source?.uploaderName, track.durationSeconds])}`
-  const run = async (track: Track, key: string) => {
+  const run = async (track: Track, key: string, signal: AbortSignal) => {
     const valid = () => {
       const current = usePlayerStore.getState().current
-      return active && !useOfflinePlayback.getState().offline && current !== null && keyFor(current) === key
+      return active && !signal.aborted && !useOfflinePlayback.getState().offline && current !== null && keyFor(current) === key
     }
     try {
       if ((await getStoredLyrics(track.id)) || !valid()) return
       let candidate: LyricCandidate | undefined
-      for (const query of songQueries(track)) {
+      const {queries} = await resolveSongQueries({...track, signal})
+      for (const query of queries) {
         if (!query.title || !valid()) return
         try {
-          const result = await searchLyrics(query.title, query.artist || undefined)
+          const result = await searchLyrics(query.title, query.artist || undefined, false, undefined, {durationSeconds: track.durationSeconds, signal, resolvedQuery: true})
           if (!valid()) return
           candidate = chooseAutomaticLyrics(track, result.candidates, query)
           if (candidate) break
@@ -51,13 +53,16 @@ export function startAutomaticLyrics() {
     const key = !useOfflinePlayback.getState().offline && state.current && state.status === 'playing' ? keyFor(state.current) : ''
     if (key === scheduled) return
     scheduled = key
+    pending?.abort()
     clearTimeout(timer)
     if (!key || !state.current || Date.now() - (attempted.get(key) || 0) < 120_000) return
     const track = state.current
+    const controller = new AbortController()
+    pending = controller
     timer = setTimeout(() => {
       attempted.set(key, Date.now())
       if (attempted.size > 100) attempted.delete(attempted.keys().next().value!)
-      void run(track, key)
+      void run(track, key, controller.signal)
     }, 600)
   }
   const unsubscribe = usePlayerStore.subscribe(schedule)
@@ -65,6 +70,7 @@ export function startAutomaticLyrics() {
   schedule()
   return () => {
     active = false
+    pending?.abort()
     clearTimeout(timer)
     unsubscribe()
     unsubscribeOffline()

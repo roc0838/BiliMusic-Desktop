@@ -9,6 +9,92 @@ const MAX_BOOST_DB: f64 = 6.0;
 // Keep boosted peaks at <= -2.0 dBTP predicted (<= -1.4 dBTP actual) for zero inter-sample clipping.
 const BOOST_CEILING_DBTP: f64 = -2.0;
 
+pub const LOCAL_HISTORY_CAPACITY: usize = 6;
+pub const LOCAL_MIN_LUFS: f64 = -22.0;
+pub const LOCAL_MAX_LUFS: f64 = -13.5;
+pub const LOCAL_MAX_WEIGHT: f64 = 0.75;
+pub const LOCAL_PRIOR_STRENGTH: f64 = 1.5;
+pub const LOCAL_MAX_STEP_DB: f64 = 1.2;
+pub const LOCAL_QUANTILE: f64 = 0.35;
+pub const LOCAL_DISPERSION_K: f64 = 0.25;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LoudnessMode {
+    #[default]
+    Off,
+    Global,
+    Local,
+}
+
+impl LoudnessMode {
+    pub fn is_enabled(self) -> bool {
+        self != Self::Off
+    }
+}
+
+pub fn window_weight(distance: usize) -> f64 {
+    const WEIGHTS: [f64; LOCAL_HISTORY_CAPACITY + 1] = [0.60, 1.0, 0.85, 0.70, 0.55, 0.40, 0.25];
+    WEIGHTS.get(distance).copied().unwrap_or(0.0)
+}
+
+pub fn resolve_local_target_lufs(samples: &[(f64, f64)], previous_target: Option<f64>) -> f64 {
+    let mut samples: Vec<_> = samples
+        .iter()
+        .copied()
+        .filter(|(lufs, weight)| {
+            lufs.is_finite() && (-70.0..=6.0).contains(lufs) && weight.is_finite() && *weight > 0.0
+        })
+        .map(|(lufs, weight)| (lufs.clamp(LOCAL_MIN_LUFS, LOCAL_MAX_LUFS), weight))
+        .collect();
+    samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let total_weight: f64 = samples.iter().map(|sample| sample.1).sum();
+    // Scale only when the sum overflows, preserving the relative weights.
+    let scale = if total_weight.is_finite() {
+        1.0
+    } else {
+        samples.iter().map(|sample| sample.1).fold(0.0, f64::max)
+    };
+    let scaled_total: f64 = samples.iter().map(|sample| sample.1 / scale).sum();
+    let cutoff = LOCAL_QUANTILE * scaled_total;
+    let mut cumulative = 0.0;
+    let mut stat = TARGET_LUFS;
+    for (index, &(lufs, weight)) in samples.iter().enumerate() {
+        cumulative += weight / scale;
+        if cumulative >= cutoff {
+            stat = lufs;
+            if cumulative == cutoff
+                && let Some(&(next, _)) = samples.get(index + 1)
+            {
+                stat = (lufs + next) / 2.0;
+            }
+            break;
+        }
+    }
+    let wmad = if samples.len() < 2 {
+        0.0
+    } else {
+        // Normalize before multiplying by the deviation to keep the sum finite.
+        samples
+            .iter()
+            .map(|&(lufs, weight)| (weight / scale / scaled_total) * (lufs - stat).abs())
+            .sum()
+    };
+    let disp_gate = 1.0 / (1.0 + LOCAL_DISPERSION_K * wmad);
+    let lambda = if total_weight.is_finite() {
+        LOCAL_MAX_WEIGHT * disp_gate * (total_weight / (total_weight + LOCAL_PRIOR_STRENGTH))
+    } else {
+        LOCAL_MAX_WEIGHT * disp_gate
+    };
+    let blended = (1.0 - lambda) * TARGET_LUFS + lambda * stat;
+    let stepped = previous_target
+        .filter(|prev| prev.is_finite() && (LOCAL_MIN_LUFS..=LOCAL_MAX_LUFS).contains(prev))
+        .map_or(blended, |prev| {
+            prev + (blended - prev).clamp(-LOCAL_MAX_STEP_DB, LOCAL_MAX_STEP_DB)
+        });
+    stepped.clamp(LOCAL_MIN_LUFS, LOCAL_MAX_LUFS)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoudnessDescriptor {
@@ -44,9 +130,25 @@ impl LoudnessDescriptor {
             && self.integrated_lufs.is_finite()
             && (-70.0..=0.0).contains(&self.integrated_lufs)
     }
+
+    /// Peak-safe maximum output loudness this track can reach under the boost ceiling policy.
+    pub fn achievable_lufs(&self) -> f64 {
+        let peak = self
+            .true_peak_dbtp
+            .filter(|v| v.is_finite() && (-120.0..=20.0).contains(v));
+        let boost_headroom = peak.map_or(0.0, |peak| {
+            MAX_BOOST_DB.min((BOOST_CEILING_DBTP - peak).max(0.0))
+        });
+        self.integrated_lufs + boost_headroom
+    }
+
     /// Positive compensation uses only available player volume headroom.
     pub fn gain_db(&self) -> f64 {
-        let target_gain = TARGET_LUFS - self.integrated_lufs;
+        self.gain_db_for_target(TARGET_LUFS)
+    }
+
+    pub fn gain_db_for_target(&self, target_lufs: f64) -> f64 {
+        let target_gain = target_lufs - self.integrated_lufs;
         let peak = self
             .true_peak_dbtp
             .filter(|v| v.is_finite() && (-120.0..=20.0).contains(v));
@@ -66,6 +168,100 @@ impl LoudnessDescriptor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn achievable_loudness_respects_peak_headroom_and_boost_limit() {
+        for (integrated_lufs, true_peak_dbtp, expected) in [
+            (-10.0, Some(-1.0), -10.0),
+            (-24.0, Some(-5.0), -21.0),
+            (-24.0, Some(-12.0), -18.0),
+            (-24.0, None, -24.0),
+            (-24.0, Some(f64::NAN), -24.0),
+            (-24.0, Some(-121.0), -24.0),
+        ] {
+            let descriptor = LoudnessDescriptor {
+                bvid: "BVtest".into(),
+                cid: 1,
+                integrated_lufs,
+                true_peak_dbtp,
+                measured_at: 0,
+                version: DESCRIPTOR_VERSION,
+            };
+            assert_eq!(descriptor.achievable_lufs(), expected);
+        }
+    }
+
+    #[test]
+    fn local_loudness_weights_current_and_six_played_tracks() {
+        assert_eq!(
+            std::array::from_fn::<_, 8, _>(window_weight),
+            [0.60, 1.0, 0.85, 0.70, 0.55, 0.40, 0.25, 0.0]
+        );
+        assert_eq!(window_weight(usize::MAX), 0.0);
+        let cold_start = resolve_local_target_lufs(&[(-13.5, window_weight(0))], None);
+        assert!((cold_start - (-19.0 + 0.75 * (0.60 / 2.10) * 5.5)).abs() < 1e-10);
+    }
+
+    #[test]
+    fn local_loudness_filters_invalid_samples_and_clamps_achievable_values() {
+        assert_eq!(resolve_local_target_lufs(&[], None), TARGET_LUFS);
+        let invalid = [
+            (f64::NAN, 1.0),
+            (-71.0, 1.0),
+            (6.1, 1.0),
+            (-14.0, f64::INFINITY),
+            (-14.0, 0.0),
+            (-14.0, -1.0),
+        ];
+        assert_eq!(resolve_local_target_lufs(&invalid, None), TARGET_LUFS);
+        assert_eq!(
+            resolve_local_target_lufs(&[(6.0, 1.0), (-70.0, 1.0)], None),
+            resolve_local_target_lufs(&[(-13.5, 1.0), (-22.0, 1.0)], None)
+        );
+    }
+
+    #[test]
+    fn local_loudness_averages_the_quantile_boundary_and_blends_with_global_prior() {
+        let samples = [(-14.0, 13.0), (-22.0, 7.0)];
+        let expected = TARGET_LUFS + 0.75 / (1.0 + 0.25 * 4.0) * (20.0 / 21.5);
+        assert!((resolve_local_target_lufs(&samples, None) - expected).abs() < 1e-10);
+    }
+
+    #[test]
+    fn local_loudness_reduces_local_weight_as_dispersion_increases() {
+        let homogeneous = [(-14.0, 1.0); 4];
+        let mixed = [(-22.0, 1.0), (-14.0, 1.0), (-13.5, 1.0), (-13.5, 1.0)];
+        let homogeneous_target = resolve_local_target_lufs(&homogeneous, None);
+        let mixed_target = resolve_local_target_lufs(&mixed, None);
+        assert!(mixed_target > TARGET_LUFS);
+        assert!(homogeneous_target - mixed_target > 0.9);
+    }
+
+    #[test]
+    fn local_loudness_resists_one_extreme_quiet_outlier() {
+        let samples = [(-70.0, 1.0), (-14.0, 1.0), (-14.0, 1.0), (-14.0, 1.0)];
+        assert!(resolve_local_target_lufs(&samples, None) > -17.2);
+    }
+
+    #[test]
+    fn local_loudness_keeps_large_weights_finite() {
+        let expected = TARGET_LUFS - 3.0 * 0.75 / (1.0 + 0.25 * 4.25);
+        for weight in [f64::MAX / 2.0, f64::MAX] {
+            let samples = [(-22.0, weight), (-13.5, weight)];
+            assert!((resolve_local_target_lufs(&samples, None) - expected).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn local_loudness_limits_steps_from_valid_previous_targets() {
+        assert_eq!(
+            resolve_local_target_lufs(&[(-13.5, 1.0)], Some(-22.0)),
+            -20.8
+        );
+        assert_eq!(resolve_local_target_lufs(&[], Some(-16.0)), -17.2);
+        assert_eq!(resolve_local_target_lufs(&[], Some(-13.4)), TARGET_LUFS);
+    }
+
     #[test]
     fn gain_policy_matches_shared_cases() {
         let cases: serde_json::Value =

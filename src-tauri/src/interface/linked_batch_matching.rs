@@ -78,6 +78,8 @@ impl Counts {
 #[serde(rename_all = "camelCase")]
 struct Progress {
     run_id: String,
+    #[serde(default)]
+    overwrite_legacy: bool,
     state: JobState,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<PauseReason>,
@@ -339,6 +341,7 @@ fn start(
     session: &str,
     bvids: Option<Vec<String>>,
     tracks: Option<Vec<TrackInput>>,
+    overwrite_legacy: bool,
 ) -> Result<LinkedMatchJob, CommandError> {
     let tx = c.unchecked_transaction().map_err(CommandError::database)?;
     account::check_account_session(&tx, session)?;
@@ -370,6 +373,7 @@ fn start(
             session: session.to_owned(),
             progress: Progress {
                 run_id: uuid::Uuid::new_v4().to_string(),
+                overwrite_legacy,
                 state: JobState::Running,
                 reason: None,
                 retry_at: None,
@@ -553,7 +557,7 @@ pub(super) fn commit(
     lease: &MatchLease,
     session: &str,
     track_id: &str,
-    expected_lyric_token: Option<&str>,
+    mut guard: batch_matching::MatchGuard<'_>,
     metadata: &MetadataPatch,
     lyrics: &SaveLyricsInput,
 ) -> Result<bool, CommandError> {
@@ -571,14 +575,8 @@ pub(super) fn commit(
     let mut saved = false;
     if eligible_video(&tx, lease.folder_id, &lease.bvid)? && eligible_track(&tx, track)? {
         batch_matching::validate(metadata, lyrics)?;
-        saved = batch_matching::apply_pair(
-            &tx,
-            track_id,
-            expected_lyric_token,
-            metadata,
-            lyrics,
-            Some(track),
-        )?;
+        guard.overwrite_legacy = job.progress.overwrite_legacy;
+        saved = batch_matching::apply_pair(&tx, track_id, guard, metadata, lyrics, Some(track))?;
         if saved {
             job.progress.counts.matched += 1;
         } else {
@@ -614,9 +612,17 @@ pub fn linked_batch_match_start(
     expected_session: String,
     bvids: Option<Vec<String>>,
     tracks: Option<Vec<TrackInput>>,
+    overwrite_legacy: Option<bool>,
 ) -> Result<LinkedMatchJob, CommandError> {
     let c = database.0.lock().map_err(CommandError::database)?;
-    start(&c, folder_id, &expected_session, bvids, tracks)
+    start(
+        &c,
+        folder_id,
+        &expected_session,
+        bvids,
+        tracks,
+        overwrite_legacy.unwrap_or(false),
+    )
 }
 
 #[tauri::command]
@@ -734,7 +740,7 @@ mod tests {
             },
             session,
             &track.id,
-            None,
+            batch_matching::MatchGuard::default(),
             &MetadataPatch {
                 title: "红豆".into(),
                 artist: Some("王菲".into()),
@@ -765,9 +771,11 @@ mod tests {
             &session,
             Some(vec![FIRST.into(), SECOND.into()]),
             None,
+            true,
         )
         .unwrap();
         assert!(start.next.unwrap().tracks.is_none());
+        assert!(start.progress.overwrite_legacy);
         let run_id = start.progress.run_id;
         let resolved = update(
             &c,
@@ -782,6 +790,13 @@ mod tests {
         .unwrap();
         assert_eq!(resolved.next.unwrap().tracks.unwrap()[0].id, p1.id);
         assert!(apply(&c, &session, &run_id, &p1).unwrap());
+        use crate::infrastructure::repositories::library::LibraryRepository;
+        LibraryRepository::upsert_source(&c, &p2).unwrap();
+        c.execute(
+            "INSERT INTO metadata_overrides(track_id,title) VALUES(?1,'旧记录')",
+            [&p2.id],
+        )
+        .unwrap();
         drop(c);
 
         let reopened = Connection::open(&path).unwrap();
@@ -799,11 +814,19 @@ mod tests {
             "42"
         );
 
-        let resumed = self::start(&reopened, FOLDER, &next_session, None, None).unwrap();
+        let resumed = self::start(&reopened, FOLDER, &next_session, None, None, false).unwrap();
+        assert!(resumed.progress.overwrite_legacy);
         assert_ne!(resumed.progress.run_id, run_id);
         assert!(apply(&reopened, &session, &run_id, &p2).is_err());
         assert!(apply(&reopened, &next_session, &run_id, &p2).is_err());
         assert!(apply(&reopened, &next_session, &resumed.progress.run_id, &p2).unwrap());
+        assert_eq!(
+            LibraryRepository::metadata_overrides(&reopened, &p2.id)
+                .unwrap()
+                .unwrap()
+                .source,
+            crate::infrastructure::repositories::library::MetadataOverrideSource::Auto,
+        );
         let job = read(&reopened, &next_session);
         assert_eq!(job.progress.done, 1);
         assert_eq!(job.progress.counts.matched, 2);
@@ -823,6 +846,7 @@ mod tests {
             &session,
             Some(vec![FIRST.into()]),
             Some(vec![part.clone()]),
+            false,
         )
         .unwrap()
         .progress;
@@ -851,12 +875,13 @@ mod tests {
             &session,
             Some(vec![FIRST.into()]),
             Some(vec![part.clone()]),
+            true,
         )
         .unwrap()
         .progress;
         LibraryRepository::upsert_source(&c, &part).unwrap();
         c.execute(
-            "INSERT INTO metadata_overrides(track_id,title) VALUES(?1,'我的歌曲名')",
+            "INSERT INTO metadata_overrides(track_id,title,source) VALUES(?1,'我的歌曲名','manual')",
             [&part.id],
         )
         .unwrap();
@@ -883,6 +908,7 @@ mod tests {
             &session,
             Some(vec![FIRST.into(), SECOND.into()]),
             Some(vec![p1.clone(), p2.clone()]),
+            false,
         )
         .unwrap();
         hide(&c, &p1);
@@ -909,7 +935,7 @@ mod tests {
         let first = track(FIRST, 1);
         let hidden = track(FIRST, 2);
         hide(&c, &hidden);
-        let job = start(&c, FOLDER, &session, Some(vec![FIRST.into()]), None).unwrap();
+        let job = start(&c, FOLDER, &session, Some(vec![FIRST.into()]), None, false).unwrap();
         let run_id = job.progress.run_id;
         update(
             &c,
@@ -936,7 +962,7 @@ mod tests {
     fn cooldown_blocks_resume_and_account_aba_cannot_mutate_the_new_run() {
         let c = open_memory();
         let session = account_session(&c).unwrap();
-        let started = start(&c, FOLDER, &session, Some(vec![FIRST.into()]), None).unwrap();
+        let started = start(&c, FOLDER, &session, Some(vec![FIRST.into()]), None, false).unwrap();
         let run_id = started.progress.run_id;
         let retry_at = now_ms() + 60_000;
         update(
@@ -950,7 +976,7 @@ mod tests {
             },
         )
         .unwrap();
-        let premature = start(&c, FOLDER, &session, None, None).unwrap();
+        let premature = start(&c, FOLDER, &session, None, None, false).unwrap();
         assert_eq!(premature.progress.run_id, run_id);
         assert_eq!(premature.progress.state, JobState::Paused);
         assert_eq!(premature.progress.retry_at, Some(retry_at));
@@ -970,7 +996,15 @@ mod tests {
         let cancelled = update(&c, FOLDER, &next_session, &run_id, JobUpdate::Cancel).unwrap();
         assert_eq!(cancelled.progress.state, JobState::Cancelled);
         assert!(cancelled.next.is_none());
-        let next = start(&c, FOLDER, &next_session, Some(vec![SECOND.into()]), None).unwrap();
+        let next = start(
+            &c,
+            FOLDER,
+            &next_session,
+            Some(vec![SECOND.into()]),
+            None,
+            false,
+        )
+        .unwrap();
         assert!(update(&c, FOLDER, &next_session, &run_id, JobUpdate::Cancel).is_err());
         assert_eq!(next.next.unwrap().bvid, SECOND);
     }

@@ -34,7 +34,8 @@ import {applyLinkedTrackOverrides, useLinkedMatchedCovers, type LinkedTrackOverr
 import {VideoPartsList} from './VideoPartsList'
 import {usePlayerStore} from '../player/playerStore'
 import {PlaylistMenu} from './PlaylistEntry'
-import {useTrackSelection} from './useTrackSelection'
+import {useMultipartSelection, type MultipartSelection} from './useMultipartSelection'
+import {MultipartSelectionDetails, useMultipartDisclosure} from './MultipartSelectionDetails'
 import {LinkedMatchStatus, LinkedSelectionActions} from './LinkedSelectionActions'
 import {useLinkedFolderRefresh} from './useLinkedFolderRefresh'
 import {TrackSelectionSlot, TrackSelectionToolbar} from './TrackSelectionToolbar'
@@ -100,7 +101,7 @@ export function LinkedFolderView({playlist, onUnlink}: {readonly playlist: Playl
   const toTrack = (video: (typeof orderedVideos)[number]) => applyLinkedTrackOverrides(favoriteVideoTrack(video), matchedCovers.byVideo.get(video.bvid))
   const queue = orderedVideos.map(toTrack)
   const visibleTracks = visibleVideos.map(toTrack)
-  const selection = useTrackSelection(visibleTracks)
+  const selection = useMultipartSelection(visibleTracks)
   const folderChanged = (updated: import('../../domain/bilibili').LinkedFolder) => {
     client.setQueryData(linkedFolderKey(folderId), updated)
     void client.invalidateQueries({queryKey: accountQueryKey('playlists')})
@@ -228,9 +229,7 @@ export function LinkedFolderView({playlist, onUnlink}: {readonly playlist: Playl
             title={name}
             current={currentBvid === video.bvid}
             expanded={expanded === video.bvid}
-            selecting={selection.selecting}
-            checked={selection.ids.has(visibleTracks[index].id)}
-            onSelect={() => selection.toggle(visibleTracks[index].id)}
+            selection={selection}
             onOpen={() => setExpanded(value => (value === video.bvid ? undefined : video.bvid))}
             onRemove={() => {
               setError('')
@@ -253,9 +252,7 @@ function LinkedVideoRow({
   title,
   expanded,
   current,
-  selecting,
-  checked,
-  onSelect,
+  selection,
   onOpen,
   onRemove
 }: {
@@ -267,9 +264,7 @@ function LinkedVideoRow({
   readonly video: FavoriteVideo
   readonly expanded: boolean
   readonly current: boolean
-  readonly selecting: boolean
-  readonly checked: boolean
-  readonly onSelect: () => void
+  readonly selection: MultipartSelection
   readonly onOpen: () => void
   readonly onRemove: () => void
 }) {
@@ -279,6 +274,8 @@ function LinkedVideoRow({
   const {ref, pages, access} = useVisibleVideoPages<HTMLElement>(video.bvid, !expired && !offline.offline, true)
   const unavailable = offline.offline ? offlineUnavailable(entry, offline) : expired
   const multiple = !offline.offline && (pages?.length ?? 0) > 1
+  const {selecting} = selection
+  const canExpand = !unavailable && (multiple || (selecting && (!pages || expanded)))
   const playVideo = async () => {
     if (unavailable) return
     if (offline.offline) {
@@ -294,19 +291,30 @@ function LinkedVideoRow({
   }
   const [playError, setPlayError] = useState('')
   const play = () => void playVideo().catch(error => setPlayError(commandErrorMessage(error)))
+  const openOrPlay = multiple ? onOpen : play
   const rowTitle = entry.title || video.bvid
+  const disclosure = useMultipartDisclosure(rowTitle, expanded, onOpen, `expand-${entry.id}`)
   const playing = current && !expanded
-  const actions = {openParts: multiple ? onOpen : undefined, play, linkedVideo: {onRemove, multipart: multiple}, editLyrics: true}
+  const actions = {openParts: multiple ? onOpen : undefined, play, linkedVideo: {onRemove, multipart: multiple}, editLyrics: true, startSelection: () => selection.enterWith(entry.id)}
   return (
     <article ref={ref} data-offline-unavailable={unavailable || undefined} className="result-card">
       <div className={expanded || selecting ? 'search-result-heading' : 'search-result-heading playing-row'} data-selecting={selecting || undefined} data-current-row={current ? video.bvid : undefined} onContextMenu={selecting ? undefined : event => showTrackMenu(event, entry, undefined, queue, actions)}>
-        <button type="button" className="result-main" disabled={unavailable} inert={selecting} aria-hidden={selecting || undefined} tabIndex={selecting ? -1 : undefined} aria-current={playing ? 'true' : undefined} aria-expanded={multiple ? expanded : undefined} onClick={multiple ? onOpen : play}>
+        <button
+          type="button"
+          className="result-main"
+          disabled={!selecting && unavailable}
+          aria-label={selecting ? `选择视频 ${rowTitle}` : undefined}
+          aria-current={playing ? 'true' : undefined}
+          aria-expanded={!selecting && multiple ? expanded : undefined}
+          onClick={selecting ? () => selection.toggle(entry.id) : openOrPlay}
+        >
           <span
             className="result-cover"
             role="presentation"
             onClick={event => {
               event.stopPropagation()
-              play()
+              if (selecting) selection.toggle(entry.id)
+              else play()
             }}
           >
             <Artwork variant="thumbnail" src={entry.coverUrl || video.cover} />
@@ -319,12 +327,13 @@ function LinkedVideoRow({
           <span className="result-copy">
             <strong>{rowTitle}</strong>
             <small className="result-byline">
-              <span>{linkedVideoByline(video, entry.artist, expired)}</span>
+              <span>{[linkedVideoByline(video, entry.artist, expired), selecting && multiple && `含 ${pages?.length} 个分 P`].filter(Boolean).join(' · ')}</span>
             </small>
           </span>
-          {multiple && (expanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />)}
+          {!selecting && multiple && (expanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />)}
         </button>
-        <TrackSelectionSlot selecting={selecting} checked={checked} title={rowTitle} onSelect={onSelect}>
+        {selecting && canExpand && disclosure.button}
+        <TrackSelectionSlot selecting={selecting} checked={selection.state(entry)} title={rowTitle} onSelect={() => selection.toggle(entry.id)}>
           <TrackMenuButton track={entry} tracks={queue} actions={actions} label={`操作 ${rowTitle}`} />
         </TrackSelectionSlot>
       </div>
@@ -333,13 +342,17 @@ function LinkedVideoRow({
           {playError}
         </p>
       )}
-      {expanded && multiple && (
-        <div inert={selecting}>
-          <ListActivity.Provider value={active && !selecting}>
-            <LinkedVideoParts folderId={folderId} bvid={video.bvid} partOverrides={partOverrides} queue={queue} title={title} />
-          </ListActivity.Provider>
-        </div>
-      )}
+      {expanded &&
+        (selecting && canExpand ? (
+          <MultipartSelectionDetails id={disclosure.id} video={entry} selection={selection} apply={part => applyLinkedTrackOverrides(part, partOverrides.get(part.id))} />
+        ) : (
+          !selecting &&
+          multiple && (
+            <ListActivity.Provider value={active}>
+              <LinkedVideoParts folderId={folderId} bvid={video.bvid} partOverrides={partOverrides} queue={queue} title={title} />
+            </ListActivity.Provider>
+          )
+        ))}
     </article>
   )
 }

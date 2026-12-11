@@ -28,6 +28,7 @@ struct PlayArgs: Decodable {
 
 struct ControlArgs: Decodable {
     let settingsRevision: Double?
+    let session: String?
     let action: String
     let value: Double?
     let id: String?
@@ -261,7 +262,7 @@ class PlayerPlugin: Plugin {
     private var resumeSeekPending = false
     private var didFinishTrack = false
     private var listeners: [UInt64: Channel] = [:]
-    private var repeatMode = "off"
+    private var repeatMode = "all"
     private let shuffleDeck = ShuffleDeck()
     private var shuffled = false
     private var autoResume = true
@@ -442,7 +443,7 @@ class PlayerPlugin: Plugin {
         reply?(message)
     }
 
-    private func switchSource(_ url: URL, gainDb: Double? = nil, completion: @escaping (String?) -> Void) {
+    private func switchSource(_ url: URL, gainDb: Double? = nil, gainRevision: Double? = nil, completion: @escaping (String?) -> Void) {
         pendingUpgrade = nil
         cancelSourceSwitch()
         let request = generation, id = state.id, original = player, seek = seekRevision,
@@ -533,7 +534,7 @@ class PlayerPlugin: Plugin {
                                             }
                                         return
                                     }
-                                    self.handoffSource(item, from: candidate, gainDb: gainDb)
+                                    self.handoffSource(item, from: candidate, gainDb: gainDb, gainRevision: gainRevision)
                                 }
                                 alignAndHandoff(true)
                             }
@@ -546,7 +547,7 @@ class PlayerPlugin: Plugin {
         sourcePlayerStatus = candidate.observe(\.status, options: [.initial, .new]) { _, _ in prepare() }
     }
 
-    private func handoffSource(_ item: AVPlayerItem, from candidate: AVPlayer, gainDb: Double?) {
+    private func handoffSource(_ item: AVPlayerItem, from candidate: AVPlayer, gainDb: Double?, gainRevision: Double?) {
         accountListening(flush: true)
         cancelPlaybackWatchdog()
         let original = player
@@ -587,9 +588,9 @@ class PlayerPlugin: Plugin {
             }
         }
         if let gainDb {
-            outputGain.plan(gainDb)
+            outputGain.plan(gainDb, version: gainRevision)
         }
-        applyOutput()
+        applyOutput(smooth: outputGain.active(ProcessInfo.processInfo.systemUptime * 1000))
         candidate.isMuted = false
         if desiredPlaying {
             candidate.rate = playbackRate
@@ -612,7 +613,7 @@ class PlayerPlugin: Plugin {
                 applyOutput(smooth: true)
             }
             if args.seamless == true, state.id == args.id, player.currentItem != nil {
-                switchSource(url, gainDb: args.loudnessGainDb ?? 0) { message in
+                switchSource(url, gainDb: args.loudnessGainDb ?? 0, gainRevision: args.loudnessRevision) { message in
                     if let message {
                         invoke.reject(message)
                     } else {
@@ -822,6 +823,12 @@ class PlayerPlugin: Plugin {
                     nowPlaying()
                 }
             case "loudness": if outputGain.configure((args.value ?? 0) > 0, args.settingsRevision ?? 0) {
+                    applyOutput(smooth: true)
+                }
+            case "loudness-gain":
+                if (args.id == nil || args.id == state.id),
+                   (args.session == nil || args.session == "\(engineInstanceId):\(listeningSession)"),
+                   outputGain.plan(args.value ?? 0, version: args.settingsRevision) {
                     applyOutput(smooth: true)
                 }
             case "volume": userVolume = Float(min(1, max(0, args.value ?? Double(userVolume))))

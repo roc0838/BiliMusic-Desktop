@@ -10,10 +10,12 @@ import {commandErrorMessage, getStoredLyrics, inDesktopShell} from '../../servic
 import type {LyricLine, StoredLyrics} from '../../domain/lyrics'
 import {getSubtitles, getSubtitleLines} from '../../services/mediaSources'
 import {usePlayerStore} from '../player/playerStore'
-import {useOfflinePlayback} from '../player/offlinePlayback'
+import {isPlaybackOffline, useOfflinePlayback} from '../player/offlinePlayback'
 import {storedLyricLines} from '../../domain/lyricTimeline'
+import {hasTimedLyrics} from '../../domain/lrc'
 import {displaySubtitleChoice, lyricSubtitleLanguages, type SubtitleChoice} from '../../domain/subtitleLanguage'
 import {readSubtitlePreference, storeSubtitlePreference} from '../../services/subtitlePreference'
+import {useAutoLyricAlignment} from './useAutoLyricAlignment'
 
 type SubtitleState = {
   scope: string
@@ -59,13 +61,28 @@ export function SubtitleController() {
     }
     window.addEventListener('bilimusic-account-changing', change)
     window.addEventListener('bilimusic-lyrics-updated', update)
+    window.addEventListener('bilimusic-lyric-bias', update)
     return () => {
       window.removeEventListener('bilimusic-account-changing', change)
       window.removeEventListener('bilimusic-lyrics-updated', update)
+      window.removeEventListener('bilimusic-lyric-bias', update)
     }
   }, [client, epoch, current?.id])
   const lyrics = useMemo(() => (saved.data ? storedLyricLines(saved.data) : []), [saved.data])
   const subtitles = useSubtitleSession(current?.source, lyrics, saved.isLoading, offline)
+  useAutoLyricAlignment({
+    track: current,
+    stored: saved.data,
+    lines: lyrics,
+    enabled: inDesktopShell && hasTimedLyrics(saved.data?.rawText) && !subtitles.active && !isPlaybackOffline(offline),
+    manualEnabled: false,
+    biasOpen: false,
+    onAligned: lyrics => client.setQueryData(queryKey, lyrics),
+    onConflict: latest => {
+      client.setQueryData(queryKey, latest)
+      if (latest) window.dispatchEvent(new CustomEvent('bilimusic-lyrics-updated', {detail: latest}))
+    }
+  })
   useEffect(() => {
     useSubtitleState.setState({...subtitles, scope: subtitleScope(current?.source, epoch)})
   }, [subtitles, current?.source, epoch])

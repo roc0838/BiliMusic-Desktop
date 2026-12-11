@@ -1,0 +1,5 @@
+{
+  "kind": "fixed",
+  "platforms": ["windows", "windows-arm64"],
+  "summary": "Windows Alt+Tab 恢复显示应用主窗口，任务栏悬停预览保留歌曲封面和播放按钮。"
+}

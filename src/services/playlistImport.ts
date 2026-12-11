@@ -1,11 +1,11 @@
 import {invoke} from '@tauri-apps/api/core'
 import {create} from 'zustand'
 import {accountEpoch} from './accountScope'
-import {commandErrorMessage, getVideoParts, inDesktopShell, listPlaylistTracks, searchBilibili} from './desktopApi'
+import {commandErrorMessage, getVideoParts, inDesktopShell, listPlaylistTracks, loadRecognitionUploaderAffinities, searchBilibili} from './desktopApi'
 import type {MetadataPatch, Playlist} from '../domain/library'
 import {toTrack} from './collectionTrack'
 import {chooseImportMatch, importKeyword, type ImportChoice, type ImportPlaylist, type ImportSong} from './playlistImportModel'
-import {rankImportSongCandidates} from './externalSongMatch'
+import {rankImportSongCandidates, type ImportRankingOptions} from './externalSongMatch'
 import type {Track} from '../domain/track'
 import type {BiliSearchPage} from '../domain/bilibili'
 import type {ImportedEntry, ImportedEntriesSnapshot} from '../domain/importedEntry'
@@ -288,7 +288,20 @@ export async function searchReplacementVideos(query: string, page = 1, signal: A
       page: 1,
       pageSize: 20,
       total: 1,
-      items: [{bvid: direct, title: detail.title, uploaderName: detail.uploaderName, uploaderId: detail.uploaderId, coverUrl: detail.coverUrl, durationSeconds: detail.parts.reduce((n, p) => n + p.durationSeconds, 0), playCount: detail.playCount || 0, description: '', publishedAt: detail.publishedAt}]
+      items: [
+        {
+          bvid: direct,
+          title: detail.title,
+          uploaderName: detail.uploaderName,
+          uploaderId: detail.uploaderId,
+          coverUrl: detail.coverUrl,
+          durationSeconds: detail.parts.reduce((n, p) => n + p.durationSeconds, 0),
+          playCount: detail.playCount || 0,
+          commentCount: detail.commentCount,
+          description: '',
+          publishedAt: detail.publishedAt
+        }
+      ]
     }
   }
   const result = await search(term, signal, true, page)
@@ -302,10 +315,23 @@ export async function resolveReplacementVideo(bvid: string, signal: AbortSignal)
     .filter(part => Number.isSafeInteger(part.cid) && part.cid > 0)
     .map(part => ({
       track: toTrack(detail, part),
-      evidence: {bvid, cid: part.cid, title: detail.parts.length > 1 ? part.title : detail.title, videoTitle: detail.title, partTitle: part.title, uploaderName: detail.uploaderName, durationSeconds: part.durationSeconds, partCount: detail.parts.length, detailsVerified: true, playCount: detail.playCount}
+      evidence: {
+        bvid,
+        cid: part.cid,
+        title: detail.parts.length > 1 ? part.title : detail.title,
+        videoTitle: detail.title,
+        partTitle: part.title,
+        uploaderName: detail.uploaderName,
+        uploaderId: detail.uploaderId,
+        durationSeconds: part.durationSeconds,
+        partCount: detail.parts.length,
+        detailsVerified: true,
+        playCount: detail.playCount,
+        commentCount: detail.commentCount
+      }
     }))
 }
-export async function findImportCandidates(song: ImportSong, signal: AbortSignal, manualKeyword?: string): Promise<ImportChoice[]> {
+export async function findImportCandidates(song: ImportSong, signal: AbortSignal, manualKeyword?: string, options?: ImportRankingOptions): Promise<ImportChoice[]> {
   if (manualKeyword) {
     // Compatibility helper for older callers. New views render the paginated
     // search page and only resolve the video the user opens or chooses.
@@ -314,13 +340,17 @@ export async function findImportCandidates(song: ImportSong, signal: AbortSignal
     for (const item of result.items.slice(0, 3)) choices.push(...(await resolveReplacementVideo(item.bvid, signal)))
     return choices
   }
+  const epoch = accountEpoch()
+  const rankingOptions = options ?? {uploaderAffinities: await loadRecognitionUploaderAffinities()}
+  if (signal.aborted || epoch !== accountEpoch()) throw abortError()
   const choices: ImportChoice[] = [],
     seen = new Set<string>()
   for (const keyword of [...new Set([importKeyword(song), importKeyword(song, true)])]) {
     const {items} = await search(keyword, signal)
     const provisional = rankImportSongCandidates(
       song,
-      items.filter(item => validImportBvid(item.bvid)).map(item => ({bvid: item.bvid, title: item.title, uploaderName: item.uploaderName, durationSeconds: item.durationSeconds, description: item.description, playCount: item.playCount}))
+      items.filter(item => validImportBvid(item.bvid)).map(item => ({bvid: item.bvid, title: item.title, uploaderName: item.uploaderName, uploaderId: item.uploaderId, durationSeconds: item.durationSeconds, description: item.description, playCount: item.playCount, commentCount: item.commentCount})),
+      rankingOptions
     )
     const selected = provisional.ranked.filter(item => !item.versionConflict).slice(0, 5)
     let inspected = 0
@@ -331,21 +361,21 @@ export async function findImportCandidates(song: ImportSong, signal: AbortSignal
       inspected++
       try {
         const resolved = await resolveReplacementVideo(bvid, signal)
-        const description = items.find(row => row.bvid === bvid)?.description
-        choices.push(...resolved.map(choice => ({...choice, evidence: {...choice.evidence, description, playCount: choice.evidence.playCount ?? item.candidate.playCount}})))
+        const {description, playCount, commentCount, uploaderId} = item.candidate
+        choices.push(...resolved.map(choice => ({...choice, evidence: {...choice.evidence, description, playCount: choice.evidence.playCount ?? playCount, commentCount: choice.evidence.commentCount ?? commentCount, uploaderId: choice.evidence.uploaderId || uploaderId}})))
       } catch (error) {
         if (signal.aborted || limited(error) || !isUnavailableImportCandidate(error)) throw error
       }
       // Compare a bounded shortlist instead of accepting the first merely
       // playable upload. Only inspect the remaining two if none is usable.
-      if (inspected >= 3 && chooseImportMatch(song, choices)) break
+      if (inspected >= 3 && chooseImportMatch(song, choices, rankingOptions)) break
     }
-    const best = chooseImportMatch(song, choices)
+    const best = chooseImportMatch(song, choices, rankingOptions)
     // A sparse first query can hide popular results behind a singer spelling.
     // Reuse the existing title-only fallback for cold/unknown results as well.
     if (best && (best.evidence.playCount || 0) >= 10_000) return [best]
   }
-  const best = chooseImportMatch(song, choices)
+  const best = chooseImportMatch(song, choices, rankingOptions)
   return best ? [best] : []
 }
 
@@ -601,9 +631,11 @@ export async function runPlaylistImport(retryMissing = false) {
           const row = pending[next++]
           job.message = `正在匹配「${row.song.title}」`
           publish(job)
-          const choices = await findImportCandidates(row.song, signal)
+          const options = {uploaderAffinities: await loadRecognitionUploaderAffinities()}
           if (signal.aborted || epoch !== accountEpoch()) throw abortError()
-          row.chosen = chooseImportMatch(row.song, choices)
+          const choices = await findImportCandidates(row.song, signal, undefined, options)
+          if (signal.aborted || epoch !== accountEpoch()) throw abortError()
+          row.chosen = chooseImportMatch(row.song, choices, options)
           row.candidates = []
           row.status = row.chosen ? 'matched' : 'missing'
           row.message = row.chosen ? undefined : '暂未找到合适版本'

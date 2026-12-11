@@ -2,17 +2,20 @@ import {invoke, isTauri} from '@tauri-apps/api/core'
 import {create} from 'zustand'
 import type {Track} from '../domain/track'
 import {accountEpoch} from './accountScope'
-import {matchBatchTrack, notifyBatchLyrics, type BatchMatchProgress} from './batchMatching'
+import {batchMatchPreflight, matchBatchTrack, notifyBatchLyrics, type BatchMatchProgress} from './batchMatching'
 import {biliRequestPause, isUnavailableBiliVideo, type BiliPause} from './biliRequestStatus'
 import {toTrack} from './collectionTrack'
 import {fromStoredTrack, getVideoParts, toTrackInput} from './desktopApi'
+import {getLinkedMatchedCovers} from './linkedMatchedCovers'
 import {commandErrorMessage, isConnectionError} from './userErrors'
+import {getVideoPages} from './videoPages'
 
 type TrackInput = ReturnType<typeof toTrackInput>
 type PauseReason = BiliPause['reason'] | 'network' | 'other' | 'user'
 type TrackOutcome = 'protected' | 'unmatched' | 'conflict' | 'skipped' | 'failed'
 type Job = BatchMatchProgress & {
   runId: string
+  overwriteLegacy: boolean
   state: 'running' | 'paused' | 'completed' | 'cancelled'
   reason?: PauseReason
   retryAt?: number
@@ -21,7 +24,7 @@ type Job = BatchMatchProgress & {
 type Update = {kind: 'resolve'; bvid: string; tracks: TrackInput[]} | {kind: 'skipVideo'; bvid: string; outcome: 'skipped' | 'failed'} | {kind: 'finishTrack'; bvid: string; trackId: string; outcome: TrackOutcome} | {kind: 'pause'; reason: PauseReason; retryAt?: number} | {kind: 'cancel'}
 type FolderStatus = {job?: Job | null; working?: boolean; error?: string}
 type StatusMap = Record<number, FolderStatus | undefined>
-type Run = {epoch: number; stopped: boolean; session?: string; job?: Job; stopping?: Promise<void>}
+type Run = {epoch: number; controller: AbortController; stopped: boolean; session?: string; job?: Job; stopping?: Promise<void>}
 
 export const useLinkedMatchJobs = create<StatusMap>(() => ({}))
 const running = new Map<number, Run>()
@@ -30,6 +33,7 @@ const updateStatus = (folderId: number, status: FolderStatus) => useLinkedMatchJ
 
 if (typeof window !== 'undefined')
   window.addEventListener('bilimusic-account-changing', () => {
+    for (const run of running.values()) run.controller.abort()
     running.clear()
     loading.clear()
     useLinkedMatchJobs.setState({}, true)
@@ -59,11 +63,36 @@ export function loadLinkedMatch(folderId: number) {
   return request
 }
 
-export type LinkedMatchSelection = {tracks: Track[]; partsOnly?: boolean}
+export type LinkedMatchSelection = {tracks: Track[]; partsOnly?: boolean; selectedParts?: Track[]}
 
-export async function runLinkedMatch(folderId: number, callbacks: {onMatched: (track: Track) => void; onChanged: () => void}, selection?: LinkedMatchSelection) {
+export async function linkedMatchPreflight({tracks, partsOnly, selectedParts = []}: LinkedMatchSelection, current: () => boolean) {
+  if (partsOnly) return batchMatchPreflight(tracks.map(track => track.id))
+  const exactVideos = new Set(selectedParts.map(track => track.source.bvid))
+  const wholeVideos = [...new Set(tracks.map(track => track.source.bvid))].filter(bvid => !exactVideos.has(bvid))
+  const exactIds = selectedParts.map(track => track.id)
+  const covers = wholeVideos.length ? await getLinkedMatchedCovers(wholeVideos) : []
+  if (!current()) return {total: 0, legacy: 0, protected: 0}
+  const knownPartIds = tracks.filter(track => track.source.cid > 0 && !exactVideos.has(track.source.bvid)).map(track => track.id)
+  const known = await batchMatchPreflight([...exactIds, ...knownPartIds, ...covers.map(cover => cover.trackId)])
+  if (!current() || !known.legacy || !wholeVideos.length) return known
+
+  // Resolve whole videos for the displayed total only when there are legacy choices.
+  const ids = [...exactIds]
+  for (const bvid of wholeVideos) {
+    if (!current()) return known
+    try {
+      const parts = await getVideoPages(bvid)
+      ids.push(...parts.filter(part => part.cid > 0).map(part => `bilibili:${bvid}:${part.cid}`))
+    } catch (error) {
+      if (!isUnavailableBiliVideo(error)) throw error
+    }
+  }
+  return current() ? batchMatchPreflight(ids) : known
+}
+
+export async function runLinkedMatch(folderId: number, callbacks: {onMatched: (track: Track) => void; onChanged: () => void}, selection?: LinkedMatchSelection, overwriteLegacy = false) {
   if (running.has(folderId) || useLinkedMatchJobs.getState()[folderId]?.working || selection?.tracks.length === 0) return
-  const run: Run = {epoch: accountEpoch(), stopped: false}
+  const run: Run = {epoch: accountEpoch(), controller: new AbortController(), stopped: false}
   const current = () => run.epoch === accountEpoch() && running.get(folderId) === run
   const check = () => {
     if (!current() || run.stopped) throw new DOMException('匹配已暂停', 'AbortError')
@@ -85,11 +114,13 @@ export async function runLinkedMatch(folderId: number, callbacks: {onMatched: (t
     const session = await invoke<string>('account_session')
     check()
     run.session = session
+    // For each BV, Rust processes the provided tracks or resolves the whole video when no tracks were provided.
+    const exact = selection?.partsOnly ? selection.tracks : selection?.selectedParts
     const job = await invoke<Job>('linked_batch_match_start', {
       folderId,
       expectedSession: session,
-      ...(selection && {bvids: [...new Set(selection.tracks.map(track => track.source.bvid))]}),
-      ...(selection?.partsOnly && {tracks: selection.tracks.map(toTrackInput)})
+      ...(selection && {bvids: [...new Set(selection.tracks.map(track => track.source.bvid))], overwriteLegacy}),
+      ...(exact?.length && {tracks: exact.map(toTrackInput)})
     })
     if (!current()) return
     run.job = job
@@ -122,7 +153,7 @@ export async function runLinkedMatch(folderId: number, callbacks: {onMatched: (t
       }
       const input = tracks[0]
       const track = fromStoredTrack({...input, sourceDisplayTitle: input.title, sourceVideoTitle: input.sourceTitle, liked: false})
-      const result = await matchBatchTrack(track, check, true, {folderId, runId: job.runId, bvid, session})
+      const result = await matchBatchTrack(track, check, {allowNewTracks: true, overwriteLegacy: job.overwriteLegacy, job: {folderId, runId: job.runId, bvid, session}, signal: run.controller.signal})
       if (result.outcome === 'matched' || result.outcome === 'conflict') {
         if (result.outcome === 'matched') {
           changed = true
@@ -188,6 +219,7 @@ export function pauseLinkedMatch(folderId: number) {
   const run = running.get(folderId)
   if (!run) return
   run.stopped = true
+  run.controller.abort()
   return pauseRun(folderId, run)
 }
 

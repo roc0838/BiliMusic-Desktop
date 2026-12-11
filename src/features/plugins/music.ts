@@ -1,5 +1,5 @@
 import {adoptSeasonQueue, logicalPlaybackIdentity, playbackIntent, playbackRates, seasonPlaybackQueue, updatePlaybackQueue, usePlayerStore} from '../player/playerStore'
-import {getVideoParts, searchLyrics, searchMetadataCatalog} from '../../services/desktopApi'
+import {getVideoParts, loadRecognitionUploaderAffinities, searchLyrics, searchMetadataCatalog} from '../../services/desktopApi'
 import {isUnavailableBiliVideo} from '../../services/biliRequestStatus'
 import {findImportCandidates, searchReplacementVideos} from '../../services/playlistImport'
 import {rankImportSongCandidates} from '../../services/externalSongMatch'
@@ -410,11 +410,16 @@ export const musicHandlers: Record<string, Handler> = {
       return {decision: 'matched', candidates: [{track: trackInfo(session, track), score: 0, evidence: ['manual']}], chosen: selected, ...(await issueEnrichment(session, track, origin, identity))}
     }
     const sourceId = options && record(options).origin ? string(record(record(options).origin).recordId) : identity.title
-    const choices = await findImportCandidates({sourceId, title: identity.title, artists: identity.artists, album: identity.album, durationSeconds: identity.durationMs === undefined ? undefined : identity.durationMs / 1000}, session.signal)
+    const durationSeconds = identity.durationMs === undefined ? undefined : identity.durationMs / 1000
+    const importSong = {sourceId, title: identity.title, artists: identity.artists, album: identity.album, durationSeconds}
+    const rankingOptions = {uploaderAffinities: await loadRecognitionUploaderAffinities()}
+    session.check()
+    const choices = await findImportCandidates(importSong, session.signal, undefined, rankingOptions)
     session.check()
     const ranked = rankImportSongCandidates(
-      {title: identity.title, artists: identity.artists, durationSeconds: identity.durationMs && identity.durationMs / 1000},
-      choices.map(choice => choice.evidence)
+      importSong,
+      choices.map(choice => choice.evidence),
+      rankingOptions
     )
     const candidates = choices.slice(0, 20).map(({track}) => {
       const score = ranked.ranked.find(item => item.candidate.bvid === track.source.bvid && item.candidate.cid === track.source.cid)

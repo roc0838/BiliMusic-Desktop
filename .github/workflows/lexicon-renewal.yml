@@ -1,0 +1,120 @@
+name: Renew music lexicon
+on:
+  schedule:
+    - cron: '0 3 * * 1,4'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: music-lexicon-production
+  cancel-in-progress: false
+
+jobs:
+  renew:
+    if: github.ref == 'refs/heads/main' && github.repository == 'licpp/BiliMusic-Desktop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      revision: ${{ steps.publish.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Generate and verify the lexicon
+        run: |
+          python3 -m unittest scripts.tests.test_build_music_lexicon
+          python3 scripts/build_music_lexicon.py --merge-existing website/public/music-lexicon/lexicon-v1.json.gz --no-seed
+          python3 scripts/build_music_lexicon.py --verify
+      - name: Publish changed lexicon data
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          lexicon=website/public/music-lexicon
+          catalog=website/data/music-lexicon
+          if ! git diff --quiet -- "$lexicon" "$catalog"; then
+            change=$(python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          manifest = json.loads(Path('website/public/music-lexicon/manifest.json').read_bytes())
+          version = manifest['version']
+          path = Path('docs/changes/music-lexicon-' + version.replace('.', '-') + '.json')
+          entry = {
+              'kind': 'internal',
+              'platforms': ['all'],
+              'summary': f'续订音乐词库 {version}，更新客户端词库和服务端歌手曲目目录。',
+          }
+          with path.open('x', encoding='utf-8') as stream:
+              json.dump(entry, stream, ensure_ascii=False, indent=2)
+              stream.write('\n')
+          print(path)
+          PY
+            )
+            python3 scripts/release_changelog.py --check
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add -- "$lexicon/manifest.json" "$lexicon/lexicon-v1.json.gz" "$catalog/artist-songs.idx.json" "$catalog/artist-songs.dat" "$change"
+            git commit -m 'chore(lexicon): renew music lexicon'
+            git -c credential.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' push origin HEAD:refs/heads/main
+          fi
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  website:
+    needs: renew
+    # GITHUB_TOKEN pushes do not emit push-triggered workflow runs.
+    uses: ./.github/workflows/website-deploy.yml
+    with:
+      revision: ${{ needs.renew.outputs.revision }}
+    secrets:
+      RELEASE_SSH_PRIVATE_KEY: ${{ secrets.RELEASE_SSH_PRIVATE_KEY }}
+      RELEASE_SSH_HOST: ${{ secrets.RELEASE_SSH_HOST }}
+      RELEASE_SSH_USER: ${{ secrets.RELEASE_SSH_USER }}
+      RELEASE_SSH_KNOWN_HOSTS: ${{ secrets.RELEASE_SSH_KNOWN_HOSTS }}
+      RELEASE_SITE_ROOT: ${{ secrets.RELEASE_SITE_ROOT }}
+
+  gitee:
+    needs: renew
+    runs-on: ubuntu-latest
+    environment: release-production
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.renew.outputs.revision }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Sync lexicon source to Gitee
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          from urllib.request import Request
+
+          from scripts.publish_release import WEBSITE_OPENER, push_gitee_source
+
+          token = os.environ['GITEE_TOKEN']
+          if not token:
+              raise SystemExit('Configure GITEE_TOKEN in release-production')
+          source = subprocess.check_output([
+              'git', 'log', '-1', '--format=%H', '--', 'website/public/music-lexicon/manifest.json',
+          ], text=True).strip()
+          request = Request('https://gitee.com/api/v5/user', headers={'Authorization': 'Bearer ' + token})
+          with WEBSITE_OPENER.open(request, timeout=8) as response:
+              account = json.load(response)
+          push_gitee_source('yoaker/BiliMusic-Desktop', source, account['login'], token, Path.cwd())
+          PY

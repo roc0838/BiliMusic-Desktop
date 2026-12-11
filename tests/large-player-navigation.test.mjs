@@ -9,7 +9,7 @@ const load = async path => {
 const {installDirectionalFocus, focusable} = await load('src/large-screen/focus.ts')
 const {progressKeyAction} = await load('src/large-screen/playerNavigation.ts')
 
-function fixture(run, wide = false) {
+function fixture(run, {wide = false, fullStage = false} = {}) {
   const saved = {document: globalThis.document, window: globalThis.window, getComputedStyle: globalThis.getComputedStyle}
   const handlers = new Map()
   const region = name => ({name, matches: selector => selector.split(',').includes(`.${name}`), contains: el => el.region?.name === name})
@@ -28,6 +28,8 @@ function fixture(run, wide = false) {
     closest: selector => {
       if (selector === '.large-main') return main
       if (selector === '.large-player[data-wide-media]') return wide ? main : null
+      if (selector === '.large-player[data-mode="lyrics"]') return fullStage ? main : null
+      if (selector === '.large-lyric-window') return region === lyrics ? region : null
       if ((selector === '.large-progress' && id === 'playback-seek') || (selector.includes('.large-player-info>.large-progress') && ['playback-seek', 'play'].includes(id))) return {}
       return selector.split(',').includes(`.${region.name}`) ? region : null
     },
@@ -151,11 +153,37 @@ test('video progress up visits fullscreen before the header, while cover mode ha
   })
 })
 test('the short player navigates between transport and the tools in its single horizontal row', () => {
-  fixture(h => {
-    assert.equal(h.press(h.progress, 'ArrowRight'), 'play')
-    assert.equal(h.press(h.play, 'ArrowRight'), 'tools')
-    assert.equal(h.press(h.tools, 'ArrowLeft'), 'play')
-  }, true)
+  fixture(
+    h => {
+      assert.equal(h.press(h.progress, 'ArrowRight'), 'play')
+      assert.equal(h.press(h.play, 'ArrowRight'), 'tools')
+      assert.equal(h.press(h.tools, 'ArrowLeft'), 'play')
+    },
+    {wide: true}
+  )
+})
+test('dedicated lyrics mode connects all three buttons to the active line and footer', () => {
+  fixture(
+    h => {
+      const music = h.el('player-music', h.video.region, 620, 20)
+      const lyrics = h.el('player-lyrics', h.video.region, 710, 20)
+      const progress = h.el('playback-seek', h.tools.region, 100, 440, 400)
+      const play = h.el('play', h.tools.region, 270, 520)
+      const favorite = h.el('favorite', h.tools.region, 100, 610)
+      h.last.getAttribute = name => (name === 'aria-current' ? 'true' : null)
+      h.setElements([h.back, music, lyrics, h.video, h.first, h.last, progress, favorite, play, h.tools])
+      assert.equal(h.press(music, 'ArrowRight'), 'player-lyrics')
+      assert.equal(h.press(lyrics, 'ArrowRight'), 'player-video')
+      assert.equal(h.press(h.video, 'ArrowLeft'), 'player-lyrics')
+      assert.equal(h.press(lyrics, 'ArrowDown'), 'last-lyric')
+      assert.equal(h.press(play, 'ArrowUp'), 'playback-seek')
+      assert.equal(h.press(progress, 'ArrowUp'), 'last-lyric')
+      assert.equal(h.press(favorite, 'ArrowRight'), 'tools')
+      h.setElements([h.back, music, lyrics, h.video, progress, play])
+      assert.equal(h.press(lyrics, 'ArrowDown'), 'playback-seek')
+    },
+    {fullStage: true}
+  )
 })
 test('closed settings disclosures exclude retained rectangles, including nested summaries', () => {
   fixture(h => {

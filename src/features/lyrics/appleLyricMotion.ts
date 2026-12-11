@@ -216,7 +216,7 @@ export function createLyricSpringController() {
     if (scrollPath || rows.size) frame = requestAnimationFrame(tick)
   }
 
-  const animate = (scroll: HTMLDivElement, layer: HTMLDivElement, targetTop: number, lines: readonly (HTMLParagraphElement | null)[], activeIndex: number, previousIndex: number, instant: boolean, intervalMs = Infinity, skipCascade = false) => {
+  const animate = (scroll: HTMLDivElement, layer: HTMLDivElement, targetTop: number, getLine: (index: number) => HTMLParagraphElement | undefined, activeIndex: number, previousIndex: number, instant: boolean, intervalMs = Infinity, skipCascade = false) => {
     // The native scroll offset must match the last transformed position.
     const maxScroll = Math.floor(scroll.scrollHeight - scroll.clientHeight)
     const target = Math.max(0, Math.min(maxScroll, Math.round(targetTop)))
@@ -240,15 +240,15 @@ export function createLyricSpringController() {
     const consecutive = !skipCascade && previousIndex >= 0 && activeIndex === previousIndex + 1 && Math.abs(target - from.value) < scroll.clientHeight * 0.85
     if (consecutive) {
       // Keep the cascade near the visible lyric rows.
-      for (let index = activeIndex + 1; index <= Math.min(lines.length - 1, activeIndex + 10); index++) {
-        const element = lines[index]
+      for (let index = activeIndex + 1; index <= activeIndex + 10; index++) {
+        const element = getLine(index)
         if (element && !rows.has(element)) rows.set(element, {index, path: previousPath, offset: 0})
       }
     }
     for (const [element, row] of rows) {
       const path = currentPath(row, now)
       const {index} = row
-      if (lines[index] !== element || index < activeIndex - 8 || index > activeIndex + 10) {
+      if (getLine(index) !== element || index < activeIndex - 8 || index > activeIndex + 10) {
         element.style.removeProperty('--lyric-wave-y')
         rows.delete(element)
         continue

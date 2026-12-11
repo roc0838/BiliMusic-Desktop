@@ -47,8 +47,20 @@ fn show_main_window(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder =
-        tauri::Builder::default().manage(infrastructure::update_install::UpdateState::default());
+    let builder = tauri::Builder::default()
+        .manage(infrastructure::update_install::UpdateState::default())
+        .plugin(
+            tauri::plugin::Builder::<_, ()>::new("song-recognition")
+                .invoke_handler(tauri::generate_handler![
+                    interface::song_recognition::recognition_cache_get,
+                    interface::song_recognition::recognition_cache_put,
+                    interface::song_recognition::recognition_user_artists,
+                    interface::song_recognition::recognition_uploader_affinities,
+                    interface::song_recognition::music_lexicon_recognize
+                ])
+                .build(),
+        )
+        .manage(infrastructure::music_lexicon::MusicLexiconState::default());
     #[cfg(all(desktop, not(target_env = "ohos")))]
     let builder = builder.plugin(
         tauri_plugin_updater::Builder::new()
@@ -121,6 +133,7 @@ pub fn run() {
             });
             tauri::async_runtime::block_on(bilibili.set_session_cookie(saved_cookie));
             app.manage(database);
+            app.manage(interface::playback::LoudnessSession::default());
             app.manage(interface::downloads::ActiveDownloads::default());
             app.manage(interface::recommendation::RecommendationState::new(
                 app.handle(),
@@ -221,6 +234,8 @@ pub fn run() {
             interface::imported_entries::playlist_import_seed,
             interface::imported_entries::playlist_import_bind,
             interface::imported_entries::playlist_import_remove_missing,
+            interface::batch_matching::batch_match_preflight,
+            interface::batch_matching::batch_match_prepare,
             interface::batch_matching::batch_match_snapshot,
             interface::batch_matching::batch_match_commit_v2,
             interface::batch_matching::batch_match_commit,
@@ -275,6 +290,8 @@ pub fn run() {
             #[cfg(desktop)]
             interface::diagnostics::diagnostics_save_report,
             interface::commands::app_check_update,
+            interface::commands::music_lexicon_load,
+            interface::commands::music_lexicon_check_update,
             infrastructure::update_install::app_download_update,
             infrastructure::update_install::app_install_update,
             interface::commands::app_open_download_page,
@@ -286,6 +303,7 @@ pub fn run() {
             interface::commands::library_save_track,
             interface::playback::track_playback_url,
             interface::playback::track_playback_plan,
+            interface::playback::playback_configure_loudness,
             interface::commands::playlist_rename,
             interface::commands::library_tracks,
             interface::commands::library_recent,

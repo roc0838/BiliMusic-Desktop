@@ -26,6 +26,7 @@ for (const concurrency of [1, 2]) {
             contents: path.endsWith('desktopApi')
               ? `
    export const inDesktopShell=true;export const commandErrorMessage=e=>String(e);export const listPlaylistTracks=async()=>[];
+   export const loadRecognitionUploaderAffinities=async()=>new Map();
    export const searchBilibili=keyword=>globalThis.throughputFixture.search(keyword);
    export const getVideoParts=bvid=>globalThis.throughputFixture.detail(bvid);
   `

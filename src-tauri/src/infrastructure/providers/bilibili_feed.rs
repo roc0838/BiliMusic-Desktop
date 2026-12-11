@@ -82,6 +82,7 @@ fn feed_page(data: Value, page: u32) -> Result<FeedPage, ProviderError> {
                 uploader_name: row["owner"]["name"].as_str().unwrap_or_default().into(),
                 uploader_id: row["owner"]["mid"].as_i64().unwrap_or_default(),
                 play_count: row["stat"]["view"].as_u64().unwrap_or_default(),
+                comment_count: row["stat"]["reply"].as_u64(),
                 duration_seconds: row["duration"].as_u64().unwrap_or_default(),
                 published_at: row["pubdate"].as_u64().filter(|time| *time > 0),
                 description: String::new(),

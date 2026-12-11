@@ -13,14 +13,25 @@ import './contributions.css'
 
 type Slot = NonNullable<NonNullable<import('./context').PluginManifest['contributes']>['slots']>[number]
 
+const slotTemplates: Readonly<Partial<Record<Slot['placement'], Slot['template']>>> = {
+  'explore.cards': 'card',
+  'explore.rankings': 'rankedList'
+}
+
+// Installation rejects mismatched slots, but packages installed by older
+// builds can still reach the UI; render only the placements they declare.
+function isRenderableSlot(slot: Slot): boolean {
+  return slotTemplates[slot.placement] === slot.template
+}
+
 export function useHasExploreSlots() {
-  return useDesktopExtensions(state => state.extensions.some(({manifest}) => manifest.contributes?.slots?.some(slot => slot.placement === 'explore.cards' || slot.placement === 'explore.rankings')))
+  return useDesktopExtensions(state => state.extensions.some(({manifest}) => manifest.contributes?.slots?.some(isRenderableSlot)))
 }
 
 export function ExploreExtensionSlots({placement, active}: Readonly<{placement: Slot['placement']; active: boolean}>) {
   const extensions = useDesktopExtensions(state => state.extensions)
   if (!hasExtensionHost) return null
-  return extensions.flatMap(({manifest}) => (manifest.contributes?.slots ?? []).filter(slot => slot.placement === placement).map(slot => <ExtensionSlot key={slotKey(manifest.id, slot.id)} plugin={manifest.id} slot={slot} active={active} />))
+  return extensions.flatMap(({manifest}) => (manifest.contributes?.slots ?? []).filter(slot => slot.placement === placement && isRenderableSlot(slot)).map(slot => <ExtensionSlot key={slotKey(manifest.id, slot.id)} plugin={manifest.id} slot={slot} active={active} />))
 }
 
 type ExploreRanking = {
@@ -44,7 +55,7 @@ export function ExploreRankings({active}: Readonly<{active: boolean}>) {
   const boards: ExploreRanking[] = hasExtensionHost
     ? extensions.flatMap(({manifest}) =>
         (manifest.contributes?.slots ?? [])
-          .filter(slot => slot.template === 'rankedList')
+          .filter(slot => slot.placement === 'explore.rankings' && slot.template === 'rankedList')
           .map(slot => {
             const plugin = manifest.id
             const key = slotKey(plugin, slot.id)

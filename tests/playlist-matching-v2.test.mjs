@@ -17,7 +17,7 @@ const compiled = await build({
         b.onResolve({filter: /\/desktopApi$|\/accountScope$|^@tauri-apps\/api\/core$/}, args => ({path: args.path, namespace: 'fixture'}))
         b.onLoad({filter: /.*/, namespace: 'fixture'}, ({path}) => ({
           contents: path.endsWith('desktopApi')
-            ? `export const inDesktopShell=true;export const searchBilibili=(...args)=>window.f.search(...args);export const getVideoParts=(...args)=>window.f.detail(...args);export const listPlaylistTracks=async()=>window.f.tracks||[];export const commandErrorMessage=e=>e.message||String(e);`
+            ? `export const inDesktopShell=true;export const searchBilibili=(...args)=>window.f.search(...args);export const getVideoParts=(...args)=>window.f.detail(...args);export const listPlaylistTracks=async()=>window.f.tracks||[];export const commandErrorMessage=e=>e.message||String(e);export const loadRecognitionUploaderAffinities=async()=>window.f.affinities;`
             : path.endsWith('accountScope')
               ? `export const accountEpoch=()=>window.f.epoch;`
               : `export const invoke=(command,args)=>window.f.invoke(command,args);`
@@ -101,6 +101,97 @@ test('MV intro/outro is soft duration evidence, but unrelated song and gross dur
   assert.equal(ranked[0].candidate.cid, 4)
   assert.ok(ranked[0].popularityScore <= 12)
 })
+
+test('comment engagement breaks a fidelity and play-count tie', () => {
+  const a = setup()
+  const reupload = choice(undefined, 277, {cid: 1, playCount: 10_000, commentCount: 0})
+  const discussed = choice(undefined, 277, {cid: 2, playCount: 10_000, commentCount: 500})
+  const [best, second] = a.rankImportSongCandidates(song, [reupload.evidence, discussed.evidence]).ranked
+  assert.equal(best.candidate, discussed.evidence)
+  assert.equal(best.commentScore, Math.log10(501) * 1.15)
+  assert.equal(best.popularityScore, second.popularityScore + best.commentScore)
+  assert.equal(second.commentScore, 0)
+  assert.ok(best.reasons.includes('互动热度高'))
+  assert.equal(a.chooseImportMatch(song, [reupload, discussed]), discussed)
+})
+
+test('local music affinity breaks a fidelity tie by uploader ID or normalized name', () => {
+  const a = setup()
+  const unknown = choice(undefined, 277, {cid: 1, uploaderId: 9, uploaderName: 'Unknown UP'})
+  const preferred = choice(undefined, 277, {cid: 2, uploaderId: 7, uploaderName: ' Ｍusic UP '})
+  assert.equal(a.chooseImportMatch(song, [preferred, unknown]), unknown)
+  for (const [key, plays, expected] of [
+    ['id:7', 200, 5],
+    ['name:musicup', 4, Math.log1p(4) * 1.4]
+  ]) {
+    const options = {uploaderAffinities: new Map([[key, plays]])}
+    const [best] = a.rankImportSongCandidates(song, [unknown.evidence, preferred.evidence], options).ranked
+    assert.equal(best.candidate, preferred.evidence)
+    assert.equal(best.uploaderAffinityScore, expected)
+    assert.ok(best.reasons.includes('偏好 UP 主'))
+    assert.equal(a.chooseImportMatch(song, [unknown, preferred], options), preferred)
+  }
+  assert.equal(
+    a.chooseImportMatch(song, [preferred, unknown], {
+      uploaderAffinities: new Map([
+        ['id:7', 0],
+        ['name:musicup', 200]
+      ])
+    }),
+    unknown
+  )
+})
+
+test('saturated popularity and uploader affinity cannot rescue a conflicting upload', () => {
+  const a = setup()
+  const source = {title: 'Beautiful Song', artists: ['Artist'], durationSeconds: 240}
+  const studio = choice('Artist - Beautiful Song', 240)
+  const options = {uploaderAffinities: new Map([['id:7', 1e9]])}
+  for (const [title, duration] of [
+    ['Artist - Beautiful Song (Cover)', 240],
+    ['Artist - Beautiful Song (Live)', 240],
+    ['Other Performer - Beautiful Song', 240],
+    ['Artist - Beautiful Song', 600],
+    ['Artist《Beautiful Song》《Other Song》medley', 240]
+  ]) {
+    const conflict = choice(title, duration, {cid: 2, uploaderId: 7, playCount: 1e9, commentCount: 1e9})
+    const [best, rejected] = a.rankImportSongCandidates(source, [conflict.evidence, studio.evidence], options).ranked
+    assert.equal(best.candidate, studio.evidence, title)
+    assert.equal(best.automaticEligible, true, title)
+    assert.equal(rejected.automaticEligible, false, title)
+    assert.ok(rejected.score < best.score, title)
+    assert.equal(rejected.uploaderAffinityScore, 0, title)
+    assert.equal(rejected.popularityScore, 12, title)
+    assert.equal(a.chooseImportMatch(source, [conflict, studio], options), studio, title)
+  }
+})
+
+test('engagement and affinity cannot outrank an equally titled upload with all artist credits', () => {
+  const a = setup()
+  const source = {title: '夜航星', artists: ['不才', '三无'], durationSeconds: 240}
+  const full = choice('不才 / 三无《夜航星》', 240)
+  const partial = choice('不才《夜航星》', 240, {cid: 2, uploaderId: 7, playCount: 1e9, commentCount: 1e9})
+  const options = {uploaderAffinities: new Map([['id:7', 1e9]])}
+  assert.equal(a.chooseImportMatch(source, [partial, full], options), full)
+})
+
+test('automatic import ranks with cached affinity and retains search counts when detail omits them', async () => {
+  const a = setup()
+  a.f.affinities = new Map([['id:42', 2]])
+  a.f.search = async () => ({
+    items: [
+      {...item(other), commentCount: 1e8},
+      {...item(bv), uploaderId: 42, commentCount: 4}
+    ]
+  })
+  a.f.detail = async bvid => ({...video(bvid), ...(bvid === other ? {commentCount: 0} : {uploaderId: 0})})
+  const [preferred] = await a.findImportCandidates(song, new AbortController().signal)
+  assert.equal(preferred.evidence.bvid, bv)
+  assert.equal(preferred.evidence.uploaderId, 42)
+  assert.equal(preferred.evidence.commentCount, 4)
+  const [zero] = await a.resolveReplacementVideo(other, new AbortController().signal)
+  assert.equal(zero.evidence.commentCount, 0)
+})
 test('normal manual search preserves API order and pagination without reading/filtering details', async () => {
   const a = setup()
   a.f.search = async (q, page) => {
@@ -144,6 +235,8 @@ test('public 红莲华 MV caption with an anime name is not a medley; Japanese c
   const studio = choice('LiSA《紅蓮華》百万豪装录音棚大声听', 237, {cid: 21, playCount: 1486000})
   assert.ok(a.chooseImportMatch(source, [mv]))
   assert.equal(a.chooseImportMatch(source, [mv, studio]), studio)
+  const official = choice(mv.evidence.title.replace('音乐MV', '官方MV'), 236, {cid: 22, playCount: 52000})
+  assert.equal(a.chooseImportMatch(source, [official, studio]), official)
   assert.equal(a.chooseImportMatch(source, [choice('LiSA『紅蓮華』歌ってみた！', 237, {playCount: 1e8})]), undefined)
   assert.equal(a.chooseImportMatch(source, [choice('LiSA《紅蓮華》《炎》串烧', 237)]), undefined)
 })

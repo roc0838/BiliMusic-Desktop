@@ -38,7 +38,8 @@ const {
           downloadRequest: 'export const chooseDownload=()=>{}',
           downloadSelection: `export const prepareDownloadSelection=async()=>({tracks:[],failed:0})
           export const downloadSelectionMessage=()=>''`,
-          playerStore: `export const usePlayerStore=selector=>selector({})
+          playerStore: `export const playbackIntent=()=>0
+          export const usePlayerStore=selector=>selector({})
           usePlayerStore.getState=()=>({enqueue(){}})`,
           trackActionStore: 'export const chooseTrackPlaylist=()=>{}'
         }

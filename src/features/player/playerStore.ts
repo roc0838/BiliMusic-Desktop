@@ -21,7 +21,7 @@ import {iosListenerAge, restartIOSAudioObservation, syncIOSQueue, type IOSAudioS
 import {create} from 'zustand'
 import {persist} from 'zustand/middleware'
 import type {Track} from '../../domain/track'
-import {getTrackPlaybackPlan, inDesktopShell, recordPlayedTrack} from '../../services/desktopApi'
+import {configureLoudnessMode, getTrackPlaybackPlan, inDesktopShell, recordPlayedTrack} from '../../services/desktopApi'
 import {videoDetailFromTrack} from '../../services/mediaSources'
 import {getVideoPages} from '../../services/videoPages'
 import {getVideoParts} from '../../services/desktopApi'
@@ -128,11 +128,56 @@ export async function applyAudioFocusSetting() {
   await controlMobileAudio('mix-with-others', mixWithOthers ? 1 : 0, revision)
 }
 
-export async function applyLoudnessSetting() {
-  const setting = useLoudnessSettings.getState()
-  if (isMobile) await controlMobileAudio('loudness', setting.enabled ? 1 : 0, setting.revision)
-  else applyDesktopOutput(true)
+let loudnessApplyRequest = 0
+
+function playbackLoudness() {
+  const {mode, revision} = useLoudnessSettings.getState()
+  return {mode, revision}
 }
+
+export async function applyLoudnessSetting() {
+  if (!inDesktopShell) return
+  const setting = useLoudnessSettings.getState()
+  const {current} = usePlayerStore.getState()
+  const trackId = current && isLoadedTrack(current.id) ? current.id : undefined
+  const identity = logicalPlaybackIdentity()
+  const request = playRequest
+  const epoch = accountEpoch()
+  const operation = ++loudnessApplyRequest
+  const valid = () => operation === loudnessApplyRequest && epoch === accountEpoch() && setting.revision === useLoudnessSettings.getState().revision
+  const nativeTrackSession = trackId ? nativeLyricPlaybackSession(trackId) : undefined
+  const result = await configureLoudnessMode(setting.mode, trackId, setting.revision)
+  if (!valid()) return
+  const activeTrack = trackId && request === playRequest && identity === logicalPlaybackIdentity() && isLoadedTrack(trackId)
+  const gain = safeGainDb(result.gainDb)
+  if (!isMobile) {
+    if (activeTrack) trackGainDb = gain
+    applyDesktopOutput(true)
+    return
+  }
+  if (activeTrack && nativeTrackSession && setting.enabled) {
+    await controlMobileAudio('loudness-gain', gain, setting.revision, {id: trackId, session: nativeTrackSession})
+  }
+  if (valid()) await controlMobileAudio('loudness', setting.enabled ? 1 : 0, setting.revision)
+}
+
+// The loudness mode may change while the source is resolving.
+async function refreshPlanGain(trackId: string, initialGain: number | undefined, initialOptions: ReturnType<typeof playbackLoudness>, valid: () => boolean) {
+  let gain = initialGain
+  let options = initialOptions
+  while (valid()) {
+    const latest = playbackLoudness()
+    if (options.revision === latest.revision) break
+    try {
+      gain = (await configureLoudnessMode(latest.mode, trackId, latest.revision)).gainDb
+    } catch {
+      gain = undefined
+    }
+    options = latest
+  }
+  return {gain, options}
+}
+
 const controlScope = createOperationScope()
 let playRequest = 0
 let logicalPlaybackVersion = 0
@@ -163,6 +208,7 @@ let pendingDesktopUpgrade: {url: string; startAt: number; request: number; quali
 let desktopSeekRevision = 0
 let unloadedDesktopSeek: {trackId: string; seconds: number} | undefined
 let loadedTrackId: string | null = null
+const isLoadedTrack = (id: string) => id === loadedTrackId
 let androidDetachedPosition: {request: number; trackId: string; seconds: number; observedAt?: number} | undefined
 let nativePositionObservedAt: number | undefined
 let queueIntent = 0
@@ -530,7 +576,7 @@ export const usePlayerStore = create<PlayerState>()(
       resumeThresholdSeconds: 0,
       setResumeThreshold: value => set({resumeThresholdSeconds: normalizeResumeThreshold(value)}),
       shuffled: false,
-      repeatMode: 'off',
+      repeatMode: 'all',
       play: async (track, startAt, refreshing = false, checkpointAt, originPlayback = false, expired) => {
         track = withTrackTitle(track)
         if (accountResetting) return
@@ -639,8 +685,9 @@ export const usePlayerStore = create<PlayerState>()(
           const updatedBase = base.map(item => (item.id === storedTrack.id && !(offline && isOfflineVideoRow(item)) ? storedTrack : item))
           const queueBase = uniqueTracks(representedByVideo ? updatedBase : [...updatedBase, storedTrack])
           set({current: storedTrack, queue, queueBase, durationSeconds: storedTrack.durationSeconds, progressSeconds: desktopSeekRevision !== seekRevision ? get().progressSeconds : 0})
+          const loudness = playbackLoudness()
           const [plan, accountSession] = await Promise.all([
-            getTrackPlaybackPlan(storedTrack, refreshing || previous.status === 'error', false, useOfflinePlayback.getState().offline),
+            getTrackPlaybackPlan(storedTrack, refreshing || previous.status === 'error', false, useOfflinePlayback.getState().offline, loudness),
             isMobile
               ? ensureNativeReady().then(async () => {
                   if (request !== playRequest) return undefined
@@ -655,6 +702,8 @@ export const usePlayerStore = create<PlayerState>()(
             await get().next()
             return
           }
+          const {gain} = await refreshPlanGain(storedTrack.id, plan.loudnessGainDb, loudness, () => request === playRequest)
+          if (request !== playRequest) return
           // Settings may change while the playback URL is resolving.
           if (resumePolicy) resumePolicy = automaticResumePolicy(get().resumeThresholdSeconds, storedTrack.durationSeconds, resumePolicy.collection)
           if (desktopSeekRevision !== seekRevision) {
@@ -669,12 +718,12 @@ export const usePlayerStore = create<PlayerState>()(
           if (isMobile) {
             loadedTrackId = storedTrack.id
             initialPositionPending = position > 0
-            await playMobileAudio(storedTrack, plan.url, position, get().volume, true, loadedCollectionRef, get().rate, false, plan.upgradeUrl, resumePolicy, plan.loudnessGainDb, trace.operation, accountSession, plan.source)
+            await playMobileAudio(storedTrack, plan.url, position, get().volume, true, loadedCollectionRef, get().rate, false, plan.upgradeUrl, resumePolicy, gain, trace.operation, accountSession, plan.source)
             return
           }
           const element = playerAudio()
           initialPositionPending = position > 0
-          trackGainDb = safeGainDb(plan.loudnessGainDb)
+          trackGainDb = safeGainDb(gain)
           applyDesktopOutput()
           element.src = plan.url
           element.playbackRate = get().rate
@@ -1606,7 +1655,9 @@ export async function reloadCurrentAudioSource() {
   const trace = startPlaybackDiagnosticTrace(trackDiagnosticDetails(track, usePlayerStore.getState().queueSource))
   trace.emit('quality-switch', 'started')
   try {
-    const plan = await getTrackPlaybackPlan(track, true, true, useOfflinePlayback.getState().offline)
+    const loudness = playbackLoudness()
+    const plan = await getTrackPlaybackPlan(track, true, true, useOfflinePlayback.getState().offline, loudness)
+    const {gain, options} = await refreshPlanGain(track.id, plan.loudnessGainDb, loudness, valid)
     trace.update({source: plan.source, codec: plan.codec, requestedQuality: plan.requestedQuality, actualQuality: plan.actualQuality})
     if (!valid()) {
       trace.emit('quality-switch', 'cancelled')
@@ -1614,9 +1665,9 @@ export async function reloadCurrentAudioSource() {
     }
     if (isMobile) {
       const state = usePlayerStore.getState()
-      await playMobileAudio(track, plan.url, playbackClock(), state.volume, state.status === 'playing' || state.status === 'buffering', loadedCollectionRef, state.rate, true, undefined, undefined, plan.loudnessGainDb, undefined, undefined, plan.source)
+      await playMobileAudio(track, plan.url, playbackClock(), state.volume, state.status === 'playing' || state.status === 'buffering', loadedCollectionRef, state.rate, true, undefined, undefined, gain, undefined, undefined, plan.source)
     } else {
-      await switchDesktopSource(plan.url, valid, plan.loudnessGainDb)
+      await switchDesktopSource(plan.url, valid, gain, options)
     }
     trace.emit('quality-switch', valid() ? 'succeeded' : 'cancelled')
   } catch (error) {
@@ -1635,7 +1686,7 @@ function maybeUpgradeDesktop() {
   if (valid()) void switchDesktopSource(pending.url, valid).catch(() => undefined)
 }
 
-async function switchDesktopSource(url: string, valid: () => boolean, gainDb = trackGainDb) {
+async function switchDesktopSource(url: string, valid: () => boolean, gainDb?: number, context?: ReturnType<typeof playbackLoudness>) {
   const candidate = await prepareAudioSource(url, playbackClock, valid, usePlayerStore.getState().rate)
   try {
     if (!valid()) return
@@ -1656,8 +1707,8 @@ async function switchDesktopSource(url: string, valid: () => boolean, gainDb = t
     previous?.pause()
     previous?.removeAttribute('src')
     previous?.load()
-    trackGainDb = safeGainDb(gainDb)
-    applyDesktopOutput()
+    if (context?.revision === playbackLoudness().revision) trackGainDb = safeGainDb(gainDb)
+    applyDesktopOutput(desktopGain.active())
     candidate.muted = false
     usePlayerStore.setState({status: candidate.paused ? 'paused' : 'playing', progressSeconds: candidate.currentTime, error: null})
   } finally {

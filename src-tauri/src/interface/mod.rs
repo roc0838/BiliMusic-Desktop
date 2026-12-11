@@ -46,3 +46,4 @@ pub mod imported_entries;
 pub mod batch_matching;
 pub mod diagnostics;
 pub mod linked_batch_matching;
+pub mod song_recognition;

@@ -136,3 +136,53 @@
 .inline-comment-reply { margin-top: 8px; padding-left: 9px; border-left: 2px solid var(--line); }
 .inline-comment-reply > .comment-row { padding-block: 8px 2px; border-bottom: 0; }
 .inline-comment-reply > .load-more { padding: 3px 5px; }
+
+.comment-picture-preview {
+  --preview-control-surface: rgba(7, 14, 22, .76);
+  --preview-control-ink: #f5f8fc;
+  --preview-control-line: rgba(241, 248, 255, .26);
+  position: fixed;
+  z-index: 400;
+  inset: 0;
+  display: grid;
+  padding: max(12px, var(--safe-area-top, 0px)) max(12px, var(--safe-area-right, 0px)) max(12px, var(--safe-area-bottom, 0px)) max(12px, var(--safe-area-left, 0px));
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(7, 14, 22, .84);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  color: var(--preview-control-ink);
+}
+.comment-preview-dialog { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; pointer-events: none; }
+.comment-picture-preview .ui-btn {
+  --ui-button-surface: var(--preview-control-surface);
+  --ui-button-ink: var(--preview-control-ink);
+  --ui-button-border: var(--preview-control-line);
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 50%;
+}
+.comment-picture-preview .ui-btn:focus-visible { outline-color: var(--preview-control-ink); }
+.comment-preview-close { justify-self: end; pointer-events: auto; }
+.comment-preview-content { display: grid; align-content: center; justify-items: center; gap: 12px; min-width: 0; }
+.comment-preview-content > img {
+  display: block;
+  max-width: min(92vw, 960px, 100%);
+  max-height: min(80vh, calc(100vh - 126px));
+  max-height: min(80dvh, calc(100dvh - 126px - var(--safe-area-top, 0px) - var(--safe-area-bottom, 0px)));
+  border-radius: 6px;
+  object-fit: contain;
+  pointer-events: auto;
+}
+.comment-preview-nav { display: flex; align-items: center; gap: 10px; pointer-events: auto; }
+.comment-preview-nav > span {
+  min-width: 60px;
+  padding: 6px 10px;
+  border: 1px solid var(--preview-control-line);
+  border-radius: 999px;
+  background: var(--preview-control-surface);
+  font-size: var(--text-13);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}

@@ -436,7 +436,22 @@ pub fn prepare(
                 kind: l.kind.clone(),
                 fields: BTreeMap::new(),
             };
+            let paired_bias = row.kind == "lyric" && fields.contains(&"biasSource".to_owned());
+            if paired_bias {
+                row.set_lyric_bias(state.pick(Pick {
+                    entity: key,
+                    field: "biasMs",
+                    anchor: a.and_then(Record::lyric_bias).as_ref(),
+                    base: b.and_then(Record::lyric_bias).as_ref(),
+                    local: l.lyric_bias().as_ref(),
+                    remote: r.lyric_bias().as_ref(),
+                    tombstone: false,
+                }));
+            }
             for field in fields {
+                if paired_bias && matches!(field.as_str(), "biasMs" | "biasSource") {
+                    continue;
+                }
                 if let Some(value) = state.pick(Pick {
                     entity: key,
                     field,

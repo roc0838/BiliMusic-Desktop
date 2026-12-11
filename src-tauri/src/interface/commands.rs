@@ -2,6 +2,7 @@ use super::account::check_account_session;
 use crate::domain::track::SourceIdentity;
 use crate::infrastructure::database::Database;
 use crate::infrastructure::media_proxy::MediaProxy;
+use crate::infrastructure::music_lexicon::{CheckResult, LoadedLexicon, MusicLexiconState};
 #[cfg(any(not(feature = "external-desktop-plugins"), test))]
 use crate::infrastructure::providers::bilibili::FeedPage;
 pub(super) use crate::infrastructure::providers::bilibili::valid_bvid;
@@ -16,7 +17,7 @@ use crate::infrastructure::repositories::library::{
     LibraryRepository, MetadataPatch, TrackInput, TrackRecord,
 };
 use crate::infrastructure::repositories::lyrics::{
-    LyricsRepository, SaveLyricsInput, StoredLyrics,
+    LyricBiasSource, LyricsRepository, SaveLyricsInput, StoredLyrics,
 };
 use crate::infrastructure::repositories::playlists::{
     FAVORITES_PLAYLIST_ID, PlaylistRecord, PlaylistRepository,
@@ -907,6 +908,7 @@ pub async fn metadata_catalog_search(
     title: String,
     artist: String,
     source: Option<String>,
+    verification: Option<bool>,
 ) -> Result<Vec<CatalogCandidate>, CommandError> {
     if title.trim().is_empty() {
         return Err(CommandError::validation("请先填写歌曲名"));
@@ -914,6 +916,15 @@ pub async fn metadata_catalog_search(
     let source = source.as_deref().unwrap_or("auto");
     if !["auto", "netease", "qq", "itunes", "musicbrainz"].contains(&source) {
         return Err(CommandError::validation("不支持的歌曲信息来源"));
+    }
+    if verification.unwrap_or(false) {
+        if !["netease", "qq"].contains(&source) {
+            return Err(CommandError::validation("不支持的歌曲识别来源"));
+        }
+        return provider
+            .verify_top(title.trim(), artist.trim(), source)
+            .await
+            .map_err(CommandError::provider);
     }
     provider
         .search(title.trim(), artist.trim(), source)
@@ -1064,26 +1075,50 @@ pub fn lyrics_set_bias(
     track_id: String,
     bias_ms: i64,
     expected: StoredLyrics,
+    bias_source: Option<LyricBiasSource>,
 ) -> Result<LyricBiasWrite, CommandError> {
-    if bias_ms.unsigned_abs() > crate::infrastructure::repositories::lyrics::MAX_SAFE_BIAS_MS {
-        return Err(CommandError::validation("歌词偏移数值无效"));
-    }
     let connection = database
         .0
         .lock()
         .map_err(|_| CommandError::database("数据库正忙"))?;
-    check_account_session(&connection, &expected_account_session)?;
-    check_account_session(&connection, &expected.account_session)?;
+    write_lyric_bias(
+        &connection,
+        &expected_account_session,
+        &track_id,
+        bias_ms,
+        &expected,
+        bias_source,
+    )
+}
+
+fn write_lyric_bias(
+    connection: &rusqlite::Connection,
+    expected_account_session: &str,
+    track_id: &str,
+    bias_ms: i64,
+    expected: &StoredLyrics,
+    bias_source: Option<LyricBiasSource>,
+) -> Result<LyricBiasWrite, CommandError> {
+    if bias_ms.unsigned_abs() > crate::infrastructure::repositories::lyrics::MAX_SAFE_BIAS_MS {
+        return Err(CommandError::validation("歌词偏移数值无效"));
+    }
+    check_account_session(connection, expected_account_session)?;
+    check_account_session(connection, &expected.account_session)?;
     if expected.track_id != track_id {
         return Err(CommandError::validation("歌词与当前曲目不一致"));
     }
-    if let Some(lyrics) =
-        LyricsRepository::set_bias_if_current(&connection, &track_id, bias_ms, &expected)
-            .map_err(CommandError::database)?
+    if let Some(lyrics) = LyricsRepository::set_bias_if_current(
+        connection,
+        track_id,
+        bias_ms,
+        bias_source.unwrap_or(LyricBiasSource::Manual),
+        expected,
+    )
+    .map_err(CommandError::database)?
     {
         return Ok(LyricBiasWrite::Saved { lyrics });
     }
-    let lyrics = LyricsRepository::get(&connection, &track_id).map_err(CommandError::database)?;
+    let lyrics = LyricsRepository::get(connection, track_id).map_err(CommandError::database)?;
     Ok(LyricBiasWrite::Conflict { lyrics })
 }
 
@@ -1092,6 +1127,56 @@ pub fn lyrics_set_bias(
 pub enum LyricBiasWrite {
     Saved { lyrics: StoredLyrics },
     Conflict { lyrics: Option<StoredLyrics> },
+}
+
+#[cfg(test)]
+#[test]
+fn lyric_bias_command_persists_auto_and_manual_zero_and_rejects_stale_source() {
+    let c = rusqlite::Connection::open_in_memory().unwrap();
+    crate::infrastructure::migrations::migrate(&c).unwrap();
+    c.execute_batch(
+        "INSERT INTO source_items(id,provider,bvid,cid) VALUES('track','bilibili','BV1',1);
+         INSERT INTO tracks(id,source_item_id,title) VALUES('track','track','Song');
+         INSERT INTO lyrics(track_id,provider,raw_text,parsed_json) VALUES('track','qq','[00:01]line','[]');",
+    ).unwrap();
+    let original = LyricsRepository::get(&c, "track").unwrap().unwrap();
+    let write = |bias, source, expected| {
+        write_lyric_bias(
+            &c,
+            &original.account_session,
+            "track",
+            bias,
+            expected,
+            source,
+        )
+        .unwrap()
+    };
+    let LyricBiasWrite::Saved { lyrics: auto } = write(0, Some(LyricBiasSource::Auto), &original)
+    else {
+        panic!("automatic alignment should be saved");
+    };
+    assert_eq!(auto.bias_ms, 0);
+    assert_eq!(auto.bias_source, LyricBiasSource::Auto);
+    assert_eq!(auto.write_token, original.write_token);
+    assert!(matches!(
+        write(300, None, &original),
+        LyricBiasWrite::Conflict { .. }
+    ));
+    let LyricBiasWrite::Saved { lyrics: adjusted } =
+        write(500, Some(LyricBiasSource::Manual), &auto)
+    else {
+        panic!("manual adjustment should be saved");
+    };
+    assert_eq!(adjusted.bias_ms, 500);
+    assert_eq!(adjusted.bias_source, LyricBiasSource::Manual);
+    assert!(matches!(
+        write(0, None, &adjusted),
+        LyricBiasWrite::Saved { .. }
+    ));
+    let reset = LyricsRepository::get(&c, "track").unwrap().unwrap();
+    assert_eq!(reset.bias_ms, 0);
+    assert_eq!(reset.bias_source, LyricBiasSource::Manual);
+    assert_eq!(serde_json::to_value(reset).unwrap()["biasSource"], "manual");
 }
 
 #[tauri::command]
@@ -1156,6 +1241,37 @@ pub async fn app_check_update(
 }
 
 #[tauri::command]
+pub async fn music_lexicon_load(
+    window: tauri::WebviewWindow,
+    state: State<'_, MusicLexiconState>,
+) -> Result<Option<LoadedLexicon>, CommandError> {
+    use tauri::Manager;
+    if window.label() != "main" {
+        return Ok(None);
+    }
+    let Ok(directory) = window.path().app_data_dir() else {
+        return Ok(None);
+    };
+    Ok(state.load(directory.join("music-lexicon")).await)
+}
+
+#[tauri::command]
+pub async fn music_lexicon_check_update(
+    window: tauri::WebviewWindow,
+    state: State<'_, MusicLexiconState>,
+    force: bool,
+) -> Result<CheckResult, CommandError> {
+    use tauri::Manager;
+    if window.label() != "main" {
+        return Ok(CheckResult::failed(None, "当前窗口无法检查词库更新"));
+    }
+    let Ok(directory) = window.path().app_data_dir() else {
+        return Ok(CheckResult::failed(None, "无法访问应用数据目录"));
+    };
+    Ok(state.check(directory.join("music-lexicon"), force).await)
+}
+
+#[tauri::command]
 pub async fn app_open_download_page(app: tauri::AppHandle) -> Result<(), CommandError> {
     open_external_page(&app, crate::infrastructure::updates::DOWNLOAD_PAGE).await
 }
@@ -1175,12 +1291,34 @@ pub async fn feedback_open_link(
     app: tauri::AppHandle,
     destination: &str,
 ) -> Result<(), CommandError> {
-    let url = match destination {
-        "author" => "https://space.bilibili.com/295967580",
-        "website" => "https://bilimusic.cn/",
-        _ => return Err(CommandError::validation("未知的联系入口")),
-    };
-    open_external_page(&app, url).await
+    open_external_page(&app, feedback_link_url(destination)?).await
+}
+
+fn feedback_link_url(destination: &str) -> Result<&'static str, CommandError> {
+    match destination {
+        "author" => Ok("https://space.bilibili.com/295967580"),
+        "website" => Ok("https://bilimusic.cn/"),
+        "group" => Ok("https://qm.qq.com/q/zZSxVQpwf6"),
+        _ => Err(CommandError::validation("未知的联系入口")),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn feedback_link_resolves_named_destinations_only() {
+    assert_eq!(
+        feedback_link_url("group").ok(),
+        Some("https://qm.qq.com/q/zZSxVQpwf6")
+    );
+    assert_eq!(
+        feedback_link_url("author").ok(),
+        Some("https://space.bilibili.com/295967580")
+    );
+    assert_eq!(
+        feedback_link_url("website").ok(),
+        Some("https://bilimusic.cn/")
+    );
+    assert!(feedback_link_url("https://qm.qq.com/").is_err());
 }
 
 async fn open_external_page(app: &tauri::AppHandle, url: &'static str) -> Result<(), CommandError> {

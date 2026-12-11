@@ -26,7 +26,7 @@ interface Args {
   data?: string; diagnosticId?: string; url?: string; upgradeUrl?: string; id?: string; title?: string; artist?: string;
   album?: string; coverUrl?: string; durationSeconds?: number;
   mixWithOthersEnabled?: boolean; mixWithOthersRevision?: number;
-  loudnessGainDb?: number; loudnessEnabled?: boolean; loudnessRevision?: number; settingsRevision?: number;
+  loudnessGainDb?: number; loudnessEnabled?: boolean; loudnessRevision?: number; settingsRevision?: number; session?: string;
   position?: number; volume?: number; playing?: boolean; collectionRef?: string;
   rate?: number; seamless?: boolean; action?: string; value?: number | string; accountSession?: string;
   keepSystemInsets?: boolean;
@@ -444,7 +444,7 @@ export class PlayerPlugin {
         this.respondToWindowControl(request, args);
         return;
       }
-      if (args.action === 'mix-with-others' || args.action === 'loudness' || args.action === 'pause' || args.action === 'stop' || args.action === 'prepare' ||
+      if (args.action === 'mix-with-others' || args.action === 'loudness' || args.action === 'loudness-gain' || args.action === 'pause' || args.action === 'stop' || args.action === 'prepare' ||
           args.action === 'seek' && this.finishResumeSeek !== null ||
           this.cancelSourceSwitch !== null && ['seek','rate','volume','collection','loudness'].includes(args.action ?? '')) {
         // A preparation promise must never delay a user's pause/stop intent.
@@ -512,8 +512,10 @@ export class PlayerPlugin {
     if (command === 'secret') return this.secret(args);
     if (command === 'observe_listening') { this.listeningObserved = true; return new EmptyResult(); }
     if (command === 'open_url') {
-      if (!args.url?.startsWith('https://bilimusic.cn/')) throw new Error('Unsupported URL');
-      await this.context.startAbility({ action: 'ohos.want.action.viewData', uri: args.url }); return new EmptyResult();
+      const url = args.url;
+      const allowed = ['https://bilimusic.cn/', 'https://space.bilibili.com/', 'https://www.bilibili.com/', 'https://qm.qq.com/'];
+      if (!url || !allowed.some((origin: string) => url.startsWith(origin))) throw new Error('Unsupported URL');
+      await this.context.startAbility({ action: 'ohos.want.action.viewData', uri: url }); return new EmptyResult();
     }
     if (command === 'play') { await this.play(args); return new EmptyResult(); }
     if (command === 'control') { await this.control(args); return new EmptyResult(); }
@@ -1004,10 +1006,17 @@ export class PlayerPlugin {
       this.resumeAfterInterruption=false;this.interruptionRevision+=1;
       this.player=candidate;this.mediaRevision+=1;handoffRevision=this.mediaRevision;this.previousPosition=-1;this.mediaAdvancedAt=Date.now();this.watchdogPosition=-1;this.pendingSeek=-1;
       this.watchOutputRoute(candidate);
-      if(args.loudnessGainDb !== undefined) this.outputGain.plan(args.loudnessGainDb); this.applyOutput();if(this.desiredPlaying){await this.startBackground();if(this.desiredPlaying)await candidate.play();}else this.status='paused';
+      if (this.desiredPlaying) {
+        await this.startBackground();
+        if (this.desiredPlaying && this.player === candidate && this.mediaRevision === handoffRevision) await candidate.play();
+      } else this.status = 'paused';
+      if (this.player === candidate && this.mediaRevision === handoffRevision) {
+        if (args.loudnessGainDb !== undefined) this.outputGain.plan(args.loudnessGainDb, args.loudnessRevision);
+        this.applyOutput(this.outputGain.active(Date.now()));
+      }
       try{await original.release();}catch{}this.emit();
     }catch(error){
-      if(this.player===candidate && this.mediaRevision===handoffRevision){this.player=original;this.mediaRevision+=1;this.previousPosition=-1;this.error='';this.focusDucked=originalDucked;this.applyOutput();}
+      if(this.player===candidate && this.mediaRevision===handoffRevision){this.player=original;this.mediaRevision+=1;this.previousPosition=-1;this.error='';this.focusDucked=originalDucked;this.applyOutput(this.outputGain.active(Date.now()));}
       if(this.player===original && this.desiredPlaying && original.state==='paused'){await original.play();}
       throw new Error(String(error));
     }finally{if(this.cancelSourceSwitch===cancel)this.cancelSourceSwitch=null;if(this.player!==candidate){try{await candidate.release();}catch{}}}
@@ -1167,6 +1176,11 @@ export class PlayerPlugin {
         await this.syncAudioMixing();
         break;
       case 'loudness': if(this.outputGain.configure(value > 0,args.settingsRevision ?? 0)) this.applyOutput(true); break;
+      case 'loudness-gain':
+        if ((args.id === undefined || args.id === this.id) &&
+          (args.session === undefined || args.session === `${this.engineInstanceId}:${this.sessionId}`) &&
+          this.outputGain.plan(value,args.settingsRevision)) this.applyOutput(true);
+        break;
       case 'volume': this.volume = Math.max(0, Math.min(1, value)); this.applyOutput(); break;
       case 'rate': this.accountListening(true); this.applyRate(value); break;
       case 'collection':

@@ -251,6 +251,7 @@ function StandardCollectionDetail({
         </button>
       )}
       <VideoPartsList
+        key={item.bvid}
         loading={loadingTracks}
         managementTracks={detail?.tracks}
         tracks={tracks}

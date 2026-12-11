@@ -32,6 +32,7 @@ const output = await build({
       export const recordPlayedTrack = async t => t;
       export const getVideoParts = async () => ({ parts: [] });
       export const getTrackPlaybackUrl = t => globalThis.iosTest.resolve(t);
+      export const configureLoudnessMode = async () => ({gainDb: 0});
       export const getTrackPlaybackPlan = async (t,r) => globalThis.iosTest?.plan ? globalThis.iosTest.plan(t,r) : ({url:await getTrackPlaybackUrl(t,r)});
     `
               : path === 'platform'
@@ -92,6 +93,7 @@ test('iOS sends its full queue, playback mode, audio, seek and volume to native 
     iosTest.queues.at(-1)[0].map(t => t.id),
     ['1', '2']
   )
+  assert.equal(iosTest.queues.at(-1)[1], 'all')
   iosTest.event({id: '1', status: 'playing', position: 12, duration: 120, stopped: false})
   s.getState().seek(20)
   s.getState().setVolume(0.3)
@@ -99,7 +101,7 @@ test('iOS sends its full queue, playback mode, audio, seek and volume to native 
   assert.deepEqual(iosTest.controls.slice(-3), [['seek', 20], ['volume', 0.3], ['pause']])
   s.getState().cyclePlaybackMode()
   await Promise.resolve()
-  assert.equal(iosTest.queues.at(-1)[1], 'all')
+  assert.equal(iosTest.queues.at(-1)[1], 'one')
 })
 test('iOS reconciles background native track changes without resolving or playing twice', async () => {
   const {usePlayerStore: s} = setup()

@@ -1,0 +1,5 @@
+{
+  "kind": "internal",
+  "platforms": ["all"],
+  "summary": "提供音乐词库离线种子和官网、双镜像更新，定期补充歌手、别名及热歌。"
+}

@@ -27,24 +27,10 @@
 .text-size-controls .text-size-slider {
   flex: 1 1 0;
   min-width: 0;
-  height: 40px;
-  margin: 0;
 }
 
-.text-size-controls .text-size-slider::-webkit-slider-thumb {
-  width: 16px;
-  height: 16px;
-  margin-top: -6.25px;
-}
-
-.text-size-controls .text-size-slider::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
-}
-
-.text-size-controls .text-size-slider:focus,
-.text-size-controls .ui-btn:focus,
-.text-size-custom input:focus {
+.text-size-controls .ui-btn:focus-visible,
+.text-size-custom input:focus-visible {
   outline: 2px solid var(--cyan);
   outline-offset: 2px;
   border-radius: 6px;
@@ -81,37 +67,6 @@
   overflow-wrap: break-word;
 }
 
-.settings-card.settings-disclosure.text-size-setting-large {
-  margin: 0;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-.text-size-setting-large > summary {
-  min-height: var(--large-target);
-  padding: 8px;
-}
-
-.text-size-setting-large .settings-disclosure-heading > strong {
-  font-size: var(--text-rem-1);
-}
-
-.text-size-setting-large .settings-disclosure-heading > small {
-  font-size: var(--text-rem-0-9);
-}
-
-.text-size-setting-large .settings-disclosure-chevron {
-  width: 20px;
-  height: 20px;
-}
-
-.settings-card.settings-disclosure.text-size-setting-large > .settings-disclosure-body {
-  padding: 0 8px 14px;
-}
-
 .text-size-setting-large .text-size-controls {
   font-size: var(--text-rem-1);
 }
@@ -126,7 +81,6 @@
   border-color: var(--cyan);
 }
 
-.text-size-setting-large .text-size-slider,
 .text-size-setting-large .text-size-custom input {
   min-height: var(--large-target);
 }

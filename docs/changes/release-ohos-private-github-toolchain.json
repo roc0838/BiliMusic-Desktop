@@ -1,0 +1,6 @@
+{
+  "kind": "internal",
+  "platforms": ["ohos"],
+  "summary": "鸿蒙云端构建优先从私有 GitHub Release 下载 DevEco CLI 工具链。",
+  "detail": "缓存未命中时从私有 Release 取包并校验固定字节数和 SHA-256。令牌缺失或 GitHub 请求失败时可通过阿里云 SFTP 回退。"
+}

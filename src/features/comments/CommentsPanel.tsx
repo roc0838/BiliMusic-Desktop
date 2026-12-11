@@ -11,6 +11,7 @@ import {usePanelReveal} from '../../shared/usePanelReveal'
 import {commentQuery, commentReplyPageQuery} from './commentQuery'
 import {CommentChapterImport, type CommentChapterImportSeed} from './CommentChapterImport'
 import {CommentBody} from './CommentBody'
+import {CommentPicturePreview, CommentPictures, type CommentPictureSelection} from './CommentPictures'
 import {CommentsSurface} from './CommentsSurface'
 import {accountEpoch} from '../../services/accountScope'
 import {isMobile} from '../../services/platform'
@@ -63,6 +64,8 @@ export const CommentsPanel = memo(function CommentsPanel({aid, bvid, trackId, op
   const [optimisticLikes, setOptimisticLikes] = useState<Record<number, OptimisticLike>>({})
   const [thread, setThread] = useState<BiliComment | null>(null)
   const [threadOpen, setThreadOpen] = useState(false)
+  const [picturePreview, setPicturePreview] = useState<CommentPictureSelection | null>(null)
+  if (!open && picturePreview) setPicturePreview(null)
   const threadPresent = usePanelPresence(threadOpen, 250)
   const threadBack = useRef<HTMLButtonElement>(null)
   const threadTrigger = useRef<HTMLButtonElement | null>(null)
@@ -309,6 +312,7 @@ export const CommentsPanel = memo(function CommentsPanel({aid, bvid, trackId, op
       <ChapterActions.Provider value={chapterActions}>
         <CommentsSurface
           open={open}
+          previewOpen={Boolean(picturePreview)}
           chapterEditor={isMobile && Boolean(chapterImport)}
           onBackFromComposer={chapterImport ? undefined : emotesOpen ? () => setEmotesOpen(false) : replying ? () => changeTarget(null) : undefined}
           video={video}
@@ -328,10 +332,10 @@ export const CommentsPanel = memo(function CommentsPanel({aid, bvid, trackId, op
                   </div>
                 </header>
                 <div className="comments-scroll comments-thread-scroll">
-                  <CommentRow comment={shown(thread)} chapterReplies={threadReplies} hideExpand onExpand={() => undefined} onReply={beginReply} onLike={target => void like(target)} pending={likePending.has(thread.id)} />
+                  <CommentRow comment={shown(thread)} chapterReplies={threadReplies} hideExpand onExpand={() => undefined} onReply={beginReply} onLike={target => void like(target)} onPreviewPicture={setPicturePreview} pending={likePending.has(thread.id)} />
                   <div className="comments-thread-divider">全部回复</div>
                   {threadReplies.map(reply => (
-                    <CommentRow key={commentId(reply)} comment={shown(reply)} chapterRoot={thread} nested hideExpand onExpand={() => undefined} onReply={beginReply} onLike={target => void like(target)} pending={likePending.has(reply.id)} />
+                    <CommentRow key={commentId(reply)} comment={shown(reply)} chapterRoot={thread} nested hideExpand onExpand={() => undefined} onReply={beginReply} onLike={target => void like(target)} onPreviewPicture={setPicturePreview} pending={likePending.has(reply.id)} />
                   ))}
                   {loadingReplies === thread.id && (
                     <div className="comments-status compact">
@@ -382,13 +386,14 @@ export const CommentsPanel = memo(function CommentsPanel({aid, bvid, trackId, op
                             inlineReply={
                               inline ? (
                                 <InlineReply aid={aid} root={comment}>
-                                  {reply => <CommentRow comment={shown(reply)} chapterRoot={comment} nested hideExpand onExpand={() => undefined} onReply={beginReply} onLike={target => void like(target)} pending={likePending.has(reply.id)} />}
+                                  {reply => <CommentRow comment={shown(reply)} chapterRoot={comment} nested hideExpand onExpand={() => undefined} onReply={beginReply} onLike={target => void like(target)} onPreviewPicture={setPicturePreview} pending={likePending.has(reply.id)} />}
                                 </InlineReply>
                               ) : undefined
                             }
                             onExpand={trigger => void expand(comment, trigger)}
                             onReply={beginReply}
                             onLike={target => void like(target)}
+                            onPreviewPicture={setPicturePreview}
                             pending={likePending.has(comment.id)}
                           />
                           {!isMobile &&
@@ -480,6 +485,7 @@ export const CommentsPanel = memo(function CommentsPanel({aid, bvid, trackId, op
             </form>
           )}
         </CommentsSurface>
+        {open && picturePreview && <CommentPicturePreview selection={picturePreview} onClose={() => setPicturePreview(null)} />}
       </ChapterActions.Provider>
     </Timeline.Provider>
   )
@@ -532,6 +538,7 @@ function CommentRow({
   onExpand,
   onReply,
   onLike,
+  onPreviewPicture,
   nested = false,
   hideExpand = false,
   pending = false
@@ -544,11 +551,13 @@ function CommentRow({
   readonly onExpand: (trigger: HTMLButtonElement) => void
   readonly onReply: (comment: BiliComment) => void
   readonly onLike: (comment: BiliComment) => void
+  readonly onPreviewPicture: (selection: CommentPictureSelection) => void
   readonly nested?: boolean
   readonly hideExpand?: boolean
   readonly pending?: boolean
 }) {
   const content = splitReply(comment.message)
+  const hasBody = Boolean(content.target || content.body.trim())
   const timeline = useContext(Timeline)
   const chapters = useContext(ChapterActions)
   const chapterDuration = chapters?.durationSeconds ?? 0
@@ -609,37 +618,40 @@ function CommentRow({
             </button>
           )}
         </header>
-        <p
-          ref={body}
-          id={bodyId}
-          role="presentation"
-          className="comment-body-reply"
-          data-full={full || undefined}
-          onFocusCapture={event => {
-            const target = event.target.getBoundingClientRect()
-            if (overflow && target.bottom > event.currentTarget.getBoundingClientRect().bottom) setFull(true)
-          }}
-          onPointerDown={event => {
-            press.current = {x: event.clientX, y: event.clientY, at: performance.now(), moved: false}
-          }}
-          onPointerMove={event => {
-            if (press.current && Math.hypot(event.clientX - press.current.x, event.clientY - press.current.y) > 8) press.current.moved = true
-          }}
-          onClick={replyFromBody}
-        >
-          {content.target && (
-            <>
-              <span className="reply-prefix">回复</span> <span className="reply-target">@{content.target}</span>
-              <span className="reply-colon">：</span>
-            </>
-          )}
-          <CommentBody body={content.body} emotes={comment.emotes} timeline={timeline} />
-        </p>
-        {overflow && (
+        {hasBody && (
+          <p
+            ref={body}
+            id={bodyId}
+            role="presentation"
+            className="comment-body-reply"
+            data-full={full || undefined}
+            onFocusCapture={event => {
+              const target = event.target.getBoundingClientRect()
+              if (overflow && target.bottom > event.currentTarget.getBoundingClientRect().bottom) setFull(true)
+            }}
+            onPointerDown={event => {
+              press.current = {x: event.clientX, y: event.clientY, at: performance.now(), moved: false}
+            }}
+            onPointerMove={event => {
+              if (press.current && Math.hypot(event.clientX - press.current.x, event.clientY - press.current.y) > 8) press.current.moved = true
+            }}
+            onClick={replyFromBody}
+          >
+            {content.target && (
+              <>
+                <span className="reply-prefix">回复</span> <span className="reply-target">@{content.target}</span>
+                <span className="reply-colon">：</span>
+              </>
+            )}
+            <CommentBody body={content.body} emotes={comment.emotes} timeline={timeline} />
+          </p>
+        )}
+        {hasBody && overflow && (
           <button type="button" className="comment-fold-toggle" aria-controls={bodyId} aria-expanded={full} onMouseDown={event => event.preventDefault()} onClick={toggleFull}>
             {full ? '收起全文' : '展开全文'}
           </button>
         )}
+        {!!comment.pictures?.length && <CommentPictures pictures={comment.pictures} onPreview={onPreviewPicture} />}
         <footer>
           <button aria-busy={pending} onClick={() => onLike(comment)} className={comment.liked ? 'liked' : ''}>
             <Heart fill={comment.liked ? 'currentColor' : 'none'} />
@@ -660,7 +672,7 @@ function CommentRow({
         {replies && (
           <div className="nested-comments">
             {replies.map(reply => (
-              <CommentRow key={commentId(reply)} comment={reply} chapterRoot={chapterRoot ?? comment} nested hideExpand onExpand={() => undefined} onReply={onReply} onLike={onLike} />
+              <CommentRow key={commentId(reply)} comment={reply} chapterRoot={chapterRoot ?? comment} nested hideExpand onExpand={() => undefined} onReply={onReply} onLike={onLike} onPreviewPicture={onPreviewPicture} />
             ))}
             <button className="collapse-replies" onClick={event => onExpand(event.currentTarget)}>
               收起回复

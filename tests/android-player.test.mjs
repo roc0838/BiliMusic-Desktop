@@ -32,6 +32,7 @@ const output = await build({
       export const recordPlayedTrack = async t => t;
       export const getVideoParts = async () => ({ parts: [] });
       export const getTrackPlaybackUrl = t => globalThis.nativeTest.resolve(t);
+      export const configureLoudnessMode = async () => ({gainDb: 0});
       export const getTrackPlaybackPlan = async (t,r) => globalThis.nativeTest.plan ? globalThis.nativeTest.plan(t,r) : ({url:await getTrackPlaybackUrl(t,r)});
     `
               : path === 'platform'

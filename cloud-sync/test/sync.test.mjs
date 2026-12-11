@@ -99,22 +99,27 @@ async function setup(t) {
 test('old clients preserve wide lyric offsets during unrelated updates and can still clear the selection', async t => {
   const {url, auth} = await setup(t)
   const legacy = {Authorization: `Bearer ${await auth('SESSDATA=one')}`, 'x-bilimusic-sync-format': 'creator-groups'}
-  const modern = {...legacy, 'x-bilimusic-lyric-bias': 'wide'}
+  const wide = {...legacy, 'x-bilimusic-lyric-bias': 'wide'}
+  const modern = {...wide, 'x-bilimusic-lyric-bias-source': '1'}
   const snapshot = sample('42'),
     id = 'bilibili:BV1:1',
     key = `lyric:${id}`
   const put = (headers, value) => fetch(url + '/vault', {method: 'PUT', headers, body: JSON.stringify(value)})
   const get = headers => fetch(url + '/vault', {headers})
   assert.equal((await get(modern)).headers.get('x-bilimusic-lyric-bias'), 'wide')
-  snapshot.records[key] = {kind: 'lyric', fields: {id, provider: 'qq', providerLyricId: '9', biasMs: 96500, manual: true}}
+  assert.equal((await get(modern)).headers.get('x-bilimusic-lyric-bias-source'), '1')
+  snapshot.records[key] = {kind: 'lyric', fields: {id, provider: 'qq', providerLyricId: '9', biasMs: 96500, manual: true, biasSource: 'auto'}}
   assert.equal((await put({...modern, 'If-None-Match': '*'}, snapshot)).status, 200)
   let read = await get(legacy),
     data = await read.json()
   assert.equal(data.records[key].fields.biasMs, 30000)
+  assert.equal(data.records[key].fields.biasSource, undefined)
+  assert.equal((await (await get(wide)).json()).records[key].fields.biasSource, undefined)
   data.records[`track:${id}`].fields.overrideTitle = 'Edited using an older app'
   assert.equal((await put({...legacy, 'If-Match': read.headers.get('etag')}, data)).status, 200)
   const updated = await (await get(modern)).json()
   assert.equal(updated.records[key].fields.biasMs, 96500)
+  assert.equal(updated.records[key].fields.biasSource, 'auto')
   assert.equal(updated.records[`track:${id}`].fields.overrideTitle, 'Edited using an older app')
   read = await get(legacy)
   data = await read.json()

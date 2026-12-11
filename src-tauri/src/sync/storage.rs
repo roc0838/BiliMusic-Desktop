@@ -1,4 +1,5 @@
 use super::model::*;
+use crate::infrastructure::repositories::lyrics::LyricBiasSource;
 use crate::infrastructure::repositories::track_cleanup::{
     self, LOCAL_TRACK_REFERENCE, SAVED_TRACK_REFERENCE,
 };
@@ -305,7 +306,23 @@ pub fn export(c: &Connection, uid: &str, history: bool) -> Result<Snapshot, Stri
                 },
             );
         }
-        let lyric=c.query_row("SELECT provider,provider_lyric_id,bias_ms,selected_manually FROM lyrics WHERE track_id=?1",[&id],|r|Ok(json!({"id":id,"provider":r.get::<_,String>(0)?,"providerLyricId":r.get::<_,Option<String>>(1)?,"biasMs":r.get::<_,i64>(2)?,"manual":r.get::<_,bool>(3)?}))).optional().map_err(|e|e.to_string())?;
+        let lyric = c.query_row(
+            "SELECT provider,provider_lyric_id,bias_ms,selected_manually,bias_source FROM lyrics WHERE track_id=?1",
+            [&id],
+            |r| {
+                let bias_ms: i64 = r.get(2)?;
+                let bias_source: LyricBiasSource = r.get(4)?;
+                let mut fields = json!({
+                    "id": id, "provider": r.get::<_,String>(0)?, "providerLyricId": r.get::<_,Option<String>>(1)?,
+                    "biasMs": bias_ms, "manual": r.get::<_,bool>(3)?,
+                });
+                // Existing snapshots already represent these two cases through biasMs.
+                if bias_source != LyricBiasSource::from_legacy(bias_ms) {
+                    fields["biasSource"] = json!(bias_source);
+                }
+                Ok(fields)
+            },
+        ).optional().map_err(|e|e.to_string())?;
         if let Some(lyric) = lyric.filter(|v| v["provider"] != "bilibili") {
             s.records.insert(
                 format!("lyric:{id}"),
@@ -394,7 +411,7 @@ pub fn apply_with_inferred_tracks(
                 && s.records.contains_key(&key)
                 && !inferred.contains(&key)
             {
-                tx.execute("INSERT OR REPLACE INTO sync_lyric_archive(track_id,provider,provider_lyric_id,raw_text,parsed_json,bias_ms,selected_manually,updated_at) SELECT track_id,provider,provider_lyric_id,raw_text,parsed_json,bias_ms,selected_manually,updated_at FROM lyrics WHERE track_id=?1",[&id])?;
+                tx.execute("INSERT OR REPLACE INTO sync_lyric_archive(track_id,provider,provider_lyric_id,raw_text,parsed_json,bias_ms,selected_manually,updated_at,bias_source) SELECT track_id,provider,provider_lyric_id,raw_text,parsed_json,bias_ms,selected_manually,updated_at,bias_source FROM lyrics WHERE track_id=?1",[&id])?;
                 tx.execute("DELETE FROM lyrics WHERE track_id=?1", [&id])?;
             }
         }
@@ -517,7 +534,6 @@ pub fn apply_with_inferred_tracks(
             if inferred.contains(key) {
                 continue;
             }
-            tx.execute("DELETE FROM metadata_overrides WHERE track_id=?1", [id])?;
             if [
                 "overrideTitle",
                 "overrideArtist",
@@ -527,7 +543,19 @@ pub fn apply_with_inferred_tracks(
             .iter()
             .any(|k| optional(r, k).is_some())
             {
-                tx.execute("INSERT INTO metadata_overrides(track_id,title,artist,album,cover_url) VALUES(?1,?2,?3,?4,?5)",params![id,optional(r,"overrideTitle"),optional(r,"overrideArtist"),optional(r,"overrideAlbum"),optional(r,"overrideCover")])?;
+                // Sync carries values only. Keep local provenance when the incoming
+                // override is identical; changed values have unknown provenance.
+                tx.execute(
+                    "INSERT INTO metadata_overrides(track_id,title,artist,album,cover_url,source)
+                     VALUES(?1,?2,?3,?4,?5,'legacy')
+                     ON CONFLICT(track_id) DO UPDATE SET title=excluded.title,artist=excluded.artist,
+                       album=excluded.album,cover_url=excluded.cover_url,source=excluded.source,updated_at=CURRENT_TIMESTAMP
+                     WHERE title IS NOT excluded.title OR artist IS NOT excluded.artist
+                       OR album IS NOT excluded.album OR cover_url IS NOT excluded.cover_url",
+                    params![id, optional(r,"overrideTitle"), optional(r,"overrideArtist"), optional(r,"overrideAlbum"), optional(r,"overrideCover")],
+                )?;
+            } else {
+                tx.execute("DELETE FROM metadata_overrides WHERE track_id=?1", [id])?;
             }
         }
         for r in s.records.values().filter(|r| r.kind == "playlist") {
@@ -570,7 +598,19 @@ pub fn apply_with_inferred_tracks(
                     )?;
                 }
                 "lyric" => {
-                    tx.execute("INSERT INTO lyrics(track_id,provider,provider_lyric_id,raw_text,parsed_json,bias_ms,selected_manually) VALUES(?1,?2,?3,'','[]',?4,?5) ON CONFLICT(track_id) DO UPDATE SET raw_text=CASE WHEN lyrics.provider=excluded.provider AND lyrics.provider_lyric_id IS excluded.provider_lyric_id THEN lyrics.raw_text ELSE '' END,parsed_json=CASE WHEN lyrics.provider=excluded.provider AND lyrics.provider_lyric_id IS excluded.provider_lyric_id THEN lyrics.parsed_json ELSE '[]' END,provider=excluded.provider,provider_lyric_id=excluded.provider_lyric_id,bias_ms=excluded.bias_ms,selected_manually=excluded.selected_manually",params![text(r,"id"),text(r,"provider"),optional(r,"providerLyricId"),number(r,"biasMs"),r.fields.get("manual").and_then(Value::as_bool).unwrap_or(false)])?;
+                    let bias_ms = number(r, "biasMs");
+                    let bias_source = LyricBiasSource::parse(text(r, "biasSource"))
+                        .unwrap_or_else(|| LyricBiasSource::from_legacy(bias_ms));
+                    tx.execute(
+                        "INSERT INTO lyrics(track_id,provider,provider_lyric_id,raw_text,parsed_json,bias_ms,selected_manually,bias_source)
+                         VALUES(?1,?2,?3,'','[]',?4,?5,?6)
+                         ON CONFLICT(track_id) DO UPDATE SET
+                           raw_text=CASE WHEN lyrics.provider=excluded.provider AND lyrics.provider_lyric_id IS excluded.provider_lyric_id THEN lyrics.raw_text ELSE '' END,
+                           parsed_json=CASE WHEN lyrics.provider=excluded.provider AND lyrics.provider_lyric_id IS excluded.provider_lyric_id THEN lyrics.parsed_json ELSE '[]' END,
+                           provider=excluded.provider,provider_lyric_id=excluded.provider_lyric_id,
+                           bias_ms=excluded.bias_ms,selected_manually=excluded.selected_manually,bias_source=excluded.bias_source",
+                        params![text(r,"id"),text(r,"provider"),optional(r,"providerLyricId"),bias_ms,r.fields.get("manual").and_then(Value::as_bool).unwrap_or(false),bias_source.as_str()],
+                    )?;
                 }
                 _ => {}
             }
@@ -641,6 +681,42 @@ pub fn apply_with_inferred_tracks(
 mod tests {
     use super::*;
     use crate::infrastructure::repositories::library::{LibraryRepository, PlaybackCheckpoint};
+
+    #[test]
+    fn sync_preserves_local_override_source_for_unchanged_values() {
+        let c = linked_db();
+        let id = "bilibili:BV1:1";
+        c.execute_batch(
+            "INSERT INTO source_items(id,provider,bvid,cid) VALUES('bilibili:BV1:1','bilibili','BV1',1);
+             INSERT INTO tracks(id,source_item_id,title) VALUES('bilibili:BV1:1','bilibili:BV1:1','Song');
+             INSERT INTO favorites(track_id) VALUES('bilibili:BV1:1');",
+        ).unwrap();
+        for source in ["manual", "auto"] {
+            c.execute(
+                "INSERT OR REPLACE INTO metadata_overrides(track_id,title,source) VALUES(?1,'Edit',?2)",
+                params![id, source],
+            ).unwrap();
+            let read = || {
+                c.query_row(
+                    "SELECT title,source FROM metadata_overrides WHERE track_id=?1",
+                    [id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .unwrap()
+            };
+            let mut snapshot = export(&c, "42", false).unwrap();
+            apply(&c, &snapshot, false).unwrap();
+            assert_eq!(read(), ("Edit".into(), source.into()));
+            snapshot
+                .records
+                .get_mut(&format!("track:{id}"))
+                .unwrap()
+                .fields
+                .insert("overrideTitle".into(), json!("Remote edit"));
+            apply(&c, &snapshot, false).unwrap();
+            assert_eq!(read(), ("Remote edit".into(), "legacy".into()));
+        }
+    }
 
     #[test]
     fn retained_track_checkpoints_use_exact_refs_and_keep_history_hidden() {

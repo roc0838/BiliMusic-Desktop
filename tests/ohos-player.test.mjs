@@ -306,7 +306,13 @@ function setup() {
   }
   const module = {exports: {}}
   new Function('require', 'module', 'exports', finalCode)(createRequire(import.meta.url), module, module.exports)
-  const plugin = new module.exports.PlayerPlugin({abilityInfo, async startAbility() {}})
+  const openedAbilities = []
+  const plugin = new module.exports.PlayerPlugin({
+    abilityInfo,
+    async startAbility(want) {
+      openedAbilities.push(want)
+    }
+  })
   let id = 0
   const command = async (name, args = {}) => {
     const current = ++id
@@ -318,6 +324,7 @@ function setup() {
   return {
     plugin,
     command,
+    openedAbilities,
     events,
     samples,
     replies,
@@ -336,6 +343,23 @@ function setup() {
     }
   }
 }
+
+test('Harmony opens support and verification links through the native bridge', async () => {
+  const h = setup()
+  try {
+    const urls = ['https://bilimusic.cn/#download', 'https://space.bilibili.com/295967580', 'https://www.bilibili.com/', 'https://qm.qq.com/q/zZSxVQpwf6']
+    for (const url of urls) assert.equal((await h.command('open_url', {url})).ok, true, url)
+    for (const url of ['http://qm.qq.com/', 'https://qm.qq.com.example.com/q/', 'https://qm.qq.com@other.example/', undefined]) {
+      assert.equal((await h.command('open_url', {url})).ok, false, url)
+    }
+    assert.deepEqual(
+      h.openedAbilities,
+      urls.map(uri => ({action: 'ohos.want.action.viewData', uri}))
+    )
+  } finally {
+    await h.plugin.destroy()
+  }
+})
 
 test('Harmony backup commands report unavailable folder selection through the native bridge', async () => {
   const h = setup()

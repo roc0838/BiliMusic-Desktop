@@ -28,7 +28,7 @@ const categories: Record<FeedbackCategory, string> = {
   other: '其他'
 }
 type AccountView = FeedbackAccount & {epoch: number}
-const supportGroup = '1132131566'
+const supportGroup = '1137265499'
 
 type FeedbackDraft = FeedbackEntry & {epoch: number}
 
@@ -721,9 +721,25 @@ function FeedbackSupport({standalone = false}: {readonly standalone?: boolean}) 
   const id = useId()
   const [open, setOpen] = useState(false)
   const [notice, setNotice] = useState('')
-  const openLink = (destination: 'author' | 'website') => {
+  const linkRequest = useRef(0)
+  const openLink = async (destination: 'author' | 'website' | 'group') => {
+    const request = ++linkRequest.current
+    const epoch = accountEpoch()
+    const showNotice = (message: string) => {
+      if (request === linkRequest.current && epoch === accountEpoch()) setNotice(message)
+    }
     setNotice('')
-    void openFeedbackLink(destination).catch(() => setNotice('无法打开链接，请在浏览器中访问。'))
+    if (destination !== 'group') {
+      await openFeedbackLink(destination).catch(() => showNotice('无法打开链接，请在浏览器中访问。'))
+      return
+    }
+
+    const [copy, jump] = await Promise.allSettled([copyText(supportGroup), openFeedbackLink('group')])
+    if (jump.status === 'fulfilled') {
+      showNotice(copy.status === 'fulfilled' ? `已复制 QQ 群号 ${supportGroup}，正在跳转到 QQ…` : `正在跳转到 QQ（群号 ${supportGroup}）…`)
+    } else {
+      showNotice(copy.status === 'fulfilled' ? `已复制 QQ 群号 ${supportGroup}，请打开 QQ 搜索加入。` : `无法打开 QQ，请手动搜索群号 ${supportGroup}。`)
+    }
   }
   return (
     <section className="feedback-support" data-standalone={standalone || undefined} aria-label="人工联系">
@@ -738,7 +754,7 @@ function FeedbackSupport({standalone = false}: {readonly standalone?: boolean}) 
       )}
       {(standalone || open) && (
         <div className="feedback-support-list" id={id}>
-          <button type="button" data-channel="author" title="space.bilibili.com/295967580" onClick={() => openLink('author')}>
+          <button type="button" data-channel="author" title="space.bilibili.com/295967580" onClick={() => void openLink('author')}>
             <span className="feedback-support-icon" aria-hidden="true">
               <Tv size={19} />
             </span>
@@ -748,7 +764,7 @@ function FeedbackSupport({standalone = false}: {readonly standalone?: boolean}) 
             </span>
             <ArrowUpRight size={16} className="feedback-support-action" aria-hidden="true" />
           </button>
-          <button type="button" data-channel="website" onClick={() => openLink('website')}>
+          <button type="button" data-channel="website" onClick={() => void openLink('website')}>
             <span className="feedback-support-icon" aria-hidden="true">
               <Globe size={19} />
             </span>
@@ -758,25 +774,15 @@ function FeedbackSupport({standalone = false}: {readonly standalone?: boolean}) 
             </span>
             <ArrowUpRight size={16} className="feedback-support-action" aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            data-channel="group"
-            aria-label={`复制 QQ 群号 ${supportGroup}`}
-            onClick={() => {
-              void copyText(supportGroup).then(
-                () => setNotice('已复制 QQ 群号'),
-                () => setNotice('复制失败，请手动输入群号。')
-              )
-            }}
-          >
+          <button type="button" data-channel="group" title="复制群号并打开 QQ" aria-label={`复制 QQ 2 群群号 ${supportGroup} 并打开 QQ`} onClick={() => void openLink('group')}>
             <span className="feedback-support-icon" aria-hidden="true">
               <MessageSquareText size={19} />
             </span>
             <span className="feedback-support-copy">
-              <strong>QQ 群</strong>
-              <small>{supportGroup}</small>
+              <strong>QQ 群（2 群）</strong>
+              <small>{supportGroup} · 打开 QQ</small>
             </span>
-            <Copy size={16} className="feedback-support-action" aria-hidden="true" />
+            <ArrowUpRight size={16} className="feedback-support-action" aria-hidden="true" />
           </button>
         </div>
       )}

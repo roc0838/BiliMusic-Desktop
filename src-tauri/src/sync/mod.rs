@@ -661,9 +661,17 @@ async fn sync_now_inner(
             baseline.omit_folder_scopes();
         }
         let initial_with_full_bias = initial.clone();
-        if !remote.wide_lyric_bias {
-            cloud_transport::project_lyric_bias(&mut initial);
-            cloud_transport::project_lyric_bias(&mut baseline);
+        if !remote.wide_lyric_bias || !remote.lyric_bias_source {
+            cloud_transport::project_lyric_bias(
+                &mut initial,
+                remote.wide_lyric_bias,
+                remote.lyric_bias_source,
+            );
+            cloud_transport::project_lyric_bias(
+                &mut baseline,
+                remote.wide_lyric_bias,
+                remote.lyric_bias_source,
+            );
         }
         let mut local = initial.clone();
         let mut remote_projection = remote.snapshot.clone();
@@ -756,10 +764,12 @@ async fn sync_now_inner(
             }
             // Rebase edits made while network IO was in flight. Never overwrite a new local edit.
             let mut merged_for_device = merged.clone();
-            if !remote.wide_lyric_bias {
+            if !remote.wide_lyric_bias || !remote.lyric_bias_source {
                 cloud_transport::restore_local_lyric_bias(
                     &mut merged_for_device,
                     &initial_with_full_bias,
+                    remote.wide_lyric_bias,
+                    remote.lyric_bias_source,
                 );
             }
             let mut local_baseline = initial_with_full_bias.clone();

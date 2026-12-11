@@ -1,0 +1,5 @@
+{
+  "kind": "added",
+  "platforms": ["android-large", "android-large-armv7"],
+  "summary": "车机和电视播放器新增独立歌词模式，整屏显示歌词和翻译或音译，并保留播放进度、队列及歌词工具（Issue #4）。"
+}

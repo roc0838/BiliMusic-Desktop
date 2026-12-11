@@ -1,5 +1,5 @@
 import type {LyricLine, StoredLyrics} from './lyrics'
-import {parseLrc} from './lrc'
+import {parseLrc, wordsMatchLyricLine} from './lrc'
 const isStoredLine = (line: unknown): line is LyricLine => {
   if (!line || typeof line !== 'object') return false
   const value = line as {timeMs?: unknown; text?: unknown}
@@ -10,14 +10,18 @@ export function storedLyricLines(stored: StoredLyrics): LyricLine[] {
     const parsed: unknown = JSON.parse(stored.parsedJson)
     if (!Array.isArray(parsed)) return []
     const rows: unknown[] = parsed
-    const source = parseLrc(stored.rawText)
+    const key = (line: LyricLine) => `${line.timeMs}:${line.text}`
+    const source = new Map<string, LyricLine>()
+    for (const line of parseLrc(stored.rawText)) {
+      const id = key(line)
+      if (!source.has(id)) source.set(id, line)
+    }
     return rows
       .filter(isStoredLine)
       .map(line => {
-        const original = source.find(item => item.timeMs === line.timeMs && item.text === line.text)
+        const original = source.get(key(line))
         const words = original?.words ?? line.words
-        const valid =
-          words?.length && words.map(word => word.text).join('') === line.text && words.every((word, index) => Number.isFinite(word.startTimeMs) && Number.isFinite(word.endTimeMs) && word.endTimeMs > word.startTimeMs && word.startTimeMs >= line.timeMs && (!index || word.startTimeMs >= words[index - 1].endTimeMs))
+        const valid = wordsMatchLyricLine(words, line.timeMs, line.text)
         return {...line, words: valid ? words : undefined, ...(original?.endTimeMs !== undefined ? {endTimeMs: original.endTimeMs} : {})}
       })
       .sort((a, b) => a.timeMs - b.timeMs)

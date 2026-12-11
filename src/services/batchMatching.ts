@@ -23,19 +23,30 @@ export async function metadataForLyric(lyric: LyricCandidate): Promise<MetadataP
   return matchingMetadata(lyric, catalog)
 }
 
-type MatchJob = {folderId: number; runId: string; bvid: string; session: string}
-type MatchResult = {outcome: 'matched'; track: Track} | {outcome: 'protected' | 'unmatched' | 'conflict' | 'failed'}
+export type BatchMatchPreflight = {total: number; legacy: number; protected: number}
 
-export async function matchBatchTrack(track: Track, check: () => void, allowNewTracks: boolean, job?: MatchJob): Promise<MatchResult> {
+export function batchMatchPreflight(trackIds: string[]): Promise<BatchMatchPreflight> {
+  return trackIds.length ? invoke<BatchMatchPreflight>('batch_match_preflight', {trackIds: [...new Set(trackIds)]}) : Promise.resolve({total: 0, legacy: 0, protected: 0})
+}
+
+type MatchJob = {folderId: number; runId: string; bvid: string; session: string}
+type MatchResult = {outcome: 'matched'; track: Track} | {outcome: 'protected' | 'unmatched' | 'conflict'} | {outcome: 'failed'; reason: string}
+
+export async function matchBatchTrack(track: Track, check: () => void, {allowNewTracks = false, overwriteLegacy = false, forceOverwrite = false, job, signal}: {allowNewTracks?: boolean; overwriteLegacy?: boolean; forceOverwrite?: boolean; job?: MatchJob; signal?: AbortSignal} = {}): Promise<MatchResult> {
   check()
-  const before = await invoke<{session: string; lyricToken: string | null; protected: boolean; trackExists?: boolean}>('batch_match_snapshot', {trackId: track.id, ...(allowNewTracks && {allowMissing: true})})
+  const before = await invoke<{session: string; lyricToken: string | null; pairVersion: string; protected: boolean; trackExists?: boolean}>('batch_match_prepare', {
+    trackId: track.id,
+    overwriteLegacy,
+    forceOverwrite,
+    ...(allowNewTracks && {allowMissing: true})
+  })
   check()
   if (job && job.session !== before.session) throw new DOMException('账号已切换', 'AbortError')
   if (before.protected) return {outcome: 'protected'}
-  const result = await searchLyrics(track.title, track.artist, false, track.source)
+  const result = await searchLyrics(track.title, track.artist, false, track.source, {durationSeconds: track.durationSeconds, signal})
   check()
-  const lyric = chooseAutomaticLyrics(track, result.candidates)
-  if (!lyric) return {outcome: result.warning ? 'failed' : 'unmatched'}
+  const lyric = (result.verifiedQuery && chooseAutomaticLyrics(track, result.candidates, result.verifiedQuery)) || chooseAutomaticLyrics(track, result.candidates)
+  if (!lyric) return result.warning ? {outcome: 'failed', reason: result.warning} : {outcome: 'unmatched'}
   const metadata = await metadataForLyric(lyric)
   check()
   const saved = await invoke<boolean>('batch_match_commit_v2', {
@@ -43,6 +54,9 @@ export async function matchBatchTrack(track: Track, check: () => void, allowNewT
       trackId: track.id,
       expectedSession: before.session,
       expectedLyricToken: before.lyricToken,
+      expectedPairVersion: before.pairVersion,
+      overwriteLegacy,
+      forceOverwrite,
       metadata,
       lyrics: {provider: lyric.provider, providerLyricId: String(lyric.id), rawText: lyric.syncedLyrics || lyric.plainLyrics || '', parsedJson: JSON.stringify(candidateLines(lyric))},
       ...(allowNewTracks && before.trackExists === false && {newTrack: toTrackInput(track)}),
@@ -60,7 +74,7 @@ export async function notifyBatchLyrics(trackId: string, check: () => void) {
   if (stored) window.dispatchEvent(new CustomEvent('bilimusic-lyrics-updated', {detail: stored}))
 }
 
-export async function matchTracksAutomatically(tracks: Track[], signal: AbortSignal, progress: (p: BatchMatchProgress) => void, onSaved?: (track: Track) => void, allowNewTracks = false) {
+export async function matchTracksAutomatically(tracks: Track[], signal: AbortSignal, progress: (p: BatchMatchProgress) => void, onSaved?: (track: Track) => void, options?: {allowNewTracks?: boolean; overwriteLegacy?: boolean}) {
   const epoch = accountEpoch(),
     unique = [...new Map(tracks.map(track => [track.id, track])).values()]
   const state: BatchMatchProgress = {done: 0, total: unique.length, matched: 0, skipped: 0, failed: 0, protected: 0, unmatched: 0, conflicts: 0}
@@ -72,7 +86,7 @@ export async function matchTracksAutomatically(tracks: Track[], signal: AbortSig
     for (const track of unique) {
       check()
       try {
-        const result = await matchBatchTrack(track, check, allowNewTracks)
+        const result = await matchBatchTrack(track, check, {...options, signal})
         switch (result.outcome) {
           case 'matched':
             state.matched++

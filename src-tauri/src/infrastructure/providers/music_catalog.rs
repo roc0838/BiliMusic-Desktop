@@ -22,6 +22,8 @@ pub struct CatalogCandidate {
     pub collection_name: Option<String>,
     pub artwork_url: Option<String>,
     pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -67,14 +69,14 @@ impl MusicCatalogProvider {
             return self.search_musicbrainz(title, artist).await;
         }
         if source == "netease" || source == "qq" {
-            return self.search_domestic(title, artist, source).await;
+            return self.search_domestic(title, artist, source, false).await;
         }
         if source == "itunes" {
             return self.search_itunes(title, artist).await;
         }
         let (netease, qq, itunes) = tokio::join!(
-            self.search_domestic(title, artist, "netease"),
-            self.search_domestic(title, artist, "qq"),
+            self.search_domestic(title, artist, "netease", false),
+            self.search_domestic(title, artist, "qq", false),
             self.search_itunes(title, artist)
         );
         let mut items = vec![];
@@ -102,24 +104,41 @@ impl MusicCatalogProvider {
         }
     }
 
-    async fn search_domestic(
+    pub async fn verify_top(
         &self,
         title: &str,
         artist: &str,
         source: &str,
     ) -> Result<Vec<CatalogCandidate>, CatalogError> {
+        tokio::time::timeout(
+            Duration::from_millis(900),
+            self.search_domestic(title, artist, source, true),
+        )
+        .await
+        .map_err(|_| CatalogError::Unavailable)?
+    }
+
+    async fn search_domestic(
+        &self,
+        title: &str,
+        artist: &str,
+        source: &str,
+        verification: bool,
+    ) -> Result<Vec<CatalogCandidate>, CatalogError> {
+        let limit = if verification { 1 } else { 12 };
         let keyword = format!("{title} {artist}");
         let songs = if source == "netease" {
             domestic_music::search_netease(
                 &self.client,
                 "https://music.163.com",
                 keyword.trim(),
-                12,
-                true,
+                limit,
+                !verification,
             )
             .await
         } else {
-            domestic_music::search_qq(&self.client, "https://u.y.qq.com", keyword.trim(), 12).await
+            domestic_music::search_qq(&self.client, "https://u.y.qq.com", keyword.trim(), limit)
+                .await
         }
         .map_err(|_| CatalogError::Unavailable)?;
         Ok(songs
@@ -130,6 +149,7 @@ impl MusicCatalogProvider {
                 artist_name: song.artist,
                 collection_name: song.album,
                 artwork_url: song.cover,
+                duration_seconds: (song.duration > 0.0).then_some(song.duration),
                 source: if source == "netease" {
                     "网易云音乐".into()
                 } else {
@@ -203,6 +223,7 @@ impl MusicCatalogProvider {
                     .artwork_url100
                     .map(|url| url.replace("100x100bb", "600x600bb")),
                 source: format!("iTunes · {country}"),
+                duration_seconds: None,
             })
             .collect())
     }
@@ -278,6 +299,7 @@ impl MusicCatalogProvider {
                     collection_name: release["title"].as_str().map(str::to_owned),
                     artwork_url: None,
                     source: "MusicBrainz".into(),
+                    duration_seconds: None,
                 });
             }
         }
@@ -349,6 +371,7 @@ mod tests {
             collection_name: Some("葉惠美".into()),
             artwork_url: Some("cover".into()),
             source: "iTunes · TW".into(),
+            duration_seconds: None,
         };
         let mut duplicate = candidate.clone();
         duplicate.track_id = "itunes:2".into();

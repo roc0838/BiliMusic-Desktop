@@ -1,3 +1,4 @@
+use crate::infrastructure::repositories::lyrics::LyricBiasSource;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +19,31 @@ fn has_progress_parent(reference: &str, contains: impl Fn(&str) -> bool) -> bool
 pub struct Record {
     pub kind: String,
     pub fields: BTreeMap<String, Value>,
+}
+
+impl Record {
+    pub(super) fn lyric_bias(&self) -> Option<[Value; 2]> {
+        Some([
+            self.fields.get("biasMs")?.clone(),
+            self.fields
+                .get("biasSource")
+                .cloned()
+                .unwrap_or(Value::Null),
+        ])
+    }
+
+    pub(super) fn set_lyric_bias(&mut self, bias: Option<[Value; 2]>) {
+        for (field, value) in ["biasMs", "biasSource"]
+            .into_iter()
+            .zip(bias.unwrap_or_default())
+        {
+            if value.is_null() {
+                self.fields.remove(field);
+            } else {
+                self.fields.insert(field.into(), value);
+            }
+        }
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -276,7 +302,14 @@ impl Snapshot {
                 "collectionProgress" => &["reference", "checkpoint"],
                 "favorite" => &["trackId"],
                 "history" => &["trackId", "playedAt", "resume"],
-                "lyric" => &["id", "provider", "providerLyricId", "biasMs", "manual"],
+                "lyric" => &[
+                    "id",
+                    "provider",
+                    "providerLyricId",
+                    "biasMs",
+                    "manual",
+                    "biasSource",
+                ],
                 _ => return Err("不支持的同步记录".into()),
             };
             if r.fields.keys().any(|k| !allowed.contains(&k.as_str())) {
@@ -381,6 +414,9 @@ impl Snapshot {
                 "lyric" => {
                     key == &format!("lyric:{id}")
                         && matches!(text(r, "provider"), "lrclib" | "netease" | "qq" | "local")
+                        && r.fields.get("biasSource").is_none_or(|value| {
+                            value.as_str().and_then(LyricBiasSource::parse).is_some()
+                        })
                         && r.fields
                             .get("biasMs")
                             .and_then(Value::as_i64)
@@ -571,6 +607,34 @@ pub fn merge(
             r.cloned()
         } else if let (Some(l), Some(r)) = (l, r) {
             let mut rec = l.clone();
+            let paired_bias = rec.kind == "lyric"
+                && [Some(l), Some(r), b]
+                    .into_iter()
+                    .flatten()
+                    .any(|record| record.fields.contains_key("biasSource"));
+            if paired_bias {
+                let base = b.and_then(Record::lyric_bias);
+                let local = l.lyric_bias();
+                let remote = r.lyric_bias();
+                let bias = if local == remote || remote == base {
+                    local
+                } else if local == base {
+                    remote
+                } else {
+                    conflicts.push(Conflict {
+                        key: key.clone(),
+                        field: "biasMs".into(),
+                        local: serde_json::json!(local),
+                        remote: serde_json::json!(remote),
+                    });
+                    if resolution == Some("remote") {
+                        remote
+                    } else {
+                        local
+                    }
+                };
+                rec.set_lyric_bias(bias);
+            }
             let fields: BTreeSet<_> = l
                 .fields
                 .keys()
@@ -579,6 +643,9 @@ pub fn merge(
                 .cloned()
                 .collect();
             for field in fields {
+                if paired_bias && matches!(field.as_str(), "biasMs" | "biasSource") {
+                    continue;
+                }
                 let bv = b.and_then(|b| b.fields.get(&field));
                 let lv = l.fields.get(&field);
                 let rv = r.fields.get(&field);

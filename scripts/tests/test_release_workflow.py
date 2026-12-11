@@ -1,4 +1,5 @@
 import base64
+import contextlib
 import hashlib
 import io
 import json
@@ -10,15 +11,34 @@ import unittest
 import zipfile
 import urllib.error
 from pathlib import Path
-from unittest.mock import Mock, MagicMock, patch
+from unittest.mock import Mock, MagicMock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from publish_release import ApiError, GiteeUploadRejected, Publisher, deploy_site, stage_website_apks, public_download, publication_lock, release_content_type, fingerprint, cached_downloads_valid
+from publish_release import ApiError, GiteeUploadRejected, Publisher, deploy_site, stage_website_apks, public_download, publication_lock, release_content_type, fingerprint, cached_downloads_valid, local_main, parse_args, remote_main
+from release_patch import publisher_args, parse_args as patch_args
 from release_packages import validate_bundle, verify_android_bridge, verify_android_libraries, verify_android_size
 from prepare_release import prepare
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
+    def test_publish_step_prefers_optional_release_github_token(self):
+        workflow = Path(__file__).resolve().parents[2] / '.github/workflows/release-publish.yml'
+        publish_job = workflow.read_text().split('\n  publish:\n', 1)[1]
+        publish_step = publish_job.split('      - name: Prepare and verify release candidate\n', 1)[1].split('\n      - ', 1)[0]
+        self.assertIn("GH_TOKEN: ${{ !inputs.dry_run && (secrets.RELEASE_GH_TOKEN || github.token) || '' }}", publish_step)
+
+    def test_harmony_toolchain_step_receives_private_release_credentials(self):
+        workflow = Path(__file__).resolve().parents[2] / '.github/workflows/release-publish.yml'
+        definition = workflow.read_text()
+        ohos_job = definition.split('\n  build-ohos:\n', 1)[1].split('\n  publish:', 1)[0]
+        fetch_step = ohos_job.split('      - name: Fetch or restore and verify private DevEco CLI\n', 1)[1].split('\n      - ', 1)[0]
+        self.assertIn('environment: release-production', ohos_job)
+        self.assertIn('OHOS_TOOLCHAIN_GITHUB_TOKEN: ${{ secrets.OHOS_TOOLCHAIN_GITHUB_TOKEN }}', fetch_step)
+        self.assertIn('OHOS_TOOLCHAIN_REPO: ${{ vars.OHOS_TOOLCHAIN_REPO }}', fetch_step)
+        self.assertIn('RELEASE_SSH_PRIVATE_KEY: ${{ secrets.RELEASE_SSH_PRIVATE_KEY }}', fetch_step)
+        self.assertIn('--install-ohos-toolchain "$RUNNER_TEMP/bilimusic-deveco.tar.gz.enc" "$DEVECO_HOME"', fetch_step)
+        self.assertEqual(definition.count('secrets.OHOS_TOOLCHAIN_GITHUB_TOKEN'), 1)
+
     def test_universal_car_patch_keeps_both_existing_update_ids_on_one_asset(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -184,6 +204,41 @@ class ReleaseWorkflowTests(unittest.TestCase):
             p.opener=Mock();response=MagicMock();response.__enter__.return_value.read.return_value=b'{}';p.opener.open.return_value=response
             p.api('github','https://uploads.github.com/repos/owner/repo/releases/1/assets?name=large.AppImage','POST',binary=b'x'*(24*1024*1024))
             self.assertGreater(p.opener.open.call_args.kwargs['timeout'],180)
+
+    def test_api_error_surfaces_only_sanitized_json_details(self):
+        path = '/repos/owner/repo/releases'
+        prefix = f'github POST {path}: HTTP 403'
+        token = 'local-test-secret'
+        cases = (
+            (json.dumps({'message': 'Resource\r\nnot accessible\x00 by integration'}).encode(),
+             'Resource not accessible by integration'),
+            (json.dumps({
+                'message': f'Access denied for {token}\nAuthorization: Bearer other-secret',
+                'errors': [{'message': 'Invalid ghp_exampleSecret', 'code': 'ignored'}, {'message': 'ignored'}],
+            }).encode(), 'Access denied for [redacted] [redacted] | Invalid [redacted]'),
+            (b'{"message":"Validation Failed","errors":[{"code":"already_exists"}]}',
+             'Validation Failed | already_exists'),
+            (json.dumps({'message': 'x' * 250}).encode(), 'x' * 200),
+            (json.dumps({'message': 'x' * 4096}).encode(), ''),
+            (b'<html>Proxy error</html>', ''),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            publisher = Publisher(dict(version='0.5.4', source='a' * 40, revision='stable',
+                                       repos={'github': 'owner/repo'}), {'github': token}, folder)
+            publisher.opener = Mock()
+            for body, detail in cases:
+                with self.subTest(detail=detail):
+                    stream = io.BytesIO(body)
+                    http_error = urllib.error.HTTPError('https://api.github.com' + path, 403, 'Forbidden',
+                                                        {'X-Test-Header': 'header-value'}, stream)
+                    with patch.object(http_error, 'read', wraps=stream.read) as read:
+                        publisher.opener.open.side_effect = http_error
+                        with self.assertRaises(ApiError) as caught:
+                            publisher.api('github', '/releases', 'POST', {})
+                        read.assert_called_once_with(4096)
+                    self.assertEqual(caught.exception.status, 403)
+                    self.assertEqual(str(caught.exception), f'{prefix} ({detail})' if detail else prefix)
+                    self.assertTrue(stream.closed)
 
     def test_documentation_archive_is_reproducible_and_keeps_each_verified_original(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -658,24 +713,209 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertIn('/releases?per_page=100&page=2', [call.args[1] for call in publisher.api.call_args_list])
             self.assertTrue(all(len(call.args) == 2 for call in publisher.api.call_args_list))
 
-    def test_capacity_failure_stops_before_creating_releases_or_uploading(self):
+    def gitee_pruning_fixture(self, directory):
+        site = Path(directory) / 'site'
+        site.mkdir()
+
+        def release_manifest(version, *packages):
+            return {'version': version, 'platforms': list(packages)}
+
+        def updater_manifest(version, url):
+            return {'version': version, 'platforms': {'darwin-aarch64': {'url': url}}}
+
+        prefix = 'https://gitee.com/owner/repo/releases/download/v0.4.2/'
+        previous = release_manifest('0.4.6', {'file': 'prior-by-file.apk'}, {
+            'file': 'different-name.apk', 'channels': [{'url': prefix + 'prior%20URL.apk?download=1'}],
+        })
+        live_updater = updater_manifest('0.4.6', prefix + 'prior-ota.tgz')
+        mirror_manifest = release_manifest('0.4.5', {'file': 'gitee-mirror.apk'}, {
+            'file': 'different.apk', 'channels': [{'url': 'https://gitee.com/owner/repo/attach_files/123?download=1'}],
+        })
+        mirror_updater = updater_manifest('0.4.5', prefix + 'github-ota.tgz')
+        plan = {'version': '0.4.7', 'tag': 'v0.4.7', 'source': 'a' * 40, 'revision': 'stable',
+                'siteRoot': str(site), 'siteHost': 'example.test', 'repos': {'gitee': 'owner/repo', 'github': 'owner/repo'},
+                'previous': previous, 'manifest': release_manifest('0.4.7', {'file': 'candidate-by-file.apk'}),
+                'updater': updater_manifest('0.4.7', prefix + 'candidate-ota.tgz'),
+                'assets': [{'name': 'new.apk', 'size': 25, 'binary': True}]}
+        # A full release bundle has no previousUpdater. Read the live feed separately.
+        site_manifests = {'releases.json': previous, 'updater.json': live_updater}
+        for name, manifest in site_manifests.items():
+            (site / name).write_text(json.dumps(manifest))
+        releases = [
+            {'id': 1, 'tag_name': 'v0.4.4', 'created_at': '2024-01-01T00:00:00+08:00'},
+            {'id': 3, 'tag_name': 'v0.4.3', 'created_at': '2023-01-01T00:00:00+08:00'},
+            {'id': 5, 'tag_name': plan['tag']},
+            {'id': 4, 'tag_name': 'v0.4.6'},
+            {'id': 2, 'tag_name': 'v0.4.2', 'created_at': '2023-01-01T00:00:00+08:00'},
+            {'id': 6, 'tag_name': 'v0.4.5'},
+        ]
+        attachments = {
+            1: [{'id': 11, 'name': 'newer-stale.apk', 'size': 30}],
+            2: [{'id': 21, 'name': 'oldest.apk', 'size': 7}, {'id': 22, 'name': 'second.apk', 'size': 9}],
+            3: [{'id': 31, 'name': 'tied-stale.apk', 'size': 8}],
+            4: [{'id': 41, 'name': 'live-tag-only.apk', 'size': 5}],
+            5: [{'id': 51, 'name': 'target-tag-only.apk', 'size': 5}],
+            6: [{'id': 61, 'name': 'mirror-tag-only.apk', 'size': 5}],
+        }
+        protected_names = ['prior-by-file.apk', 'prior URL.apk', 'prior-ota.tgz', 'prior-ota.tgz.sig',
+                           'candidate-by-file.apk', 'candidate-ota.tgz', 'candidate-ota.tgz.sig',
+                           'gitee-mirror.apk', 'github-ota.tgz']
+        attachments[2].extend({'id': i, 'name': name, 'size': 3} for i, name in enumerate(protected_names, 100))
+        attachments[2].append({'id': 123, 'name': 'aliased.apk', 'size': 3,
+                               'download_url': 'https://gitee.com/owner/repo/attach_files/123'})
+
+        def api(channel, path, method='GET'):
+            endpoint = path.split('?')[0]
+            if endpoint == '/releases':
+                return releases
+            if endpoint.startswith('/releases/'):
+                _, _, release_id, _, *asset_id = endpoint.split('/')
+                files = attachments[int(release_id)]
+                if method == 'DELETE':
+                    files.remove(next(asset for asset in files if asset['id'] == int(asset_id[0])))
+                    return None
+                return files.copy()
+            mirrors = {'gitee': {'releases.json': mirror_manifest, 'updater.json': live_updater},
+                       'github': {'releases.json': previous, 'updater.json': mirror_updater}}
+            value = mirrors[channel][endpoint.rsplit('/', 1)[-1]]
+            return {'content': base64.b64encode(json.dumps(value).encode()).decode()}
+
+        def public_manifest(url, optional):
+            if url.endswith('/api/updater'):
+                return [live_updater]
+            if url.endswith('/website/updater.json'):
+                return [mirror_updater]
+            return [previous]
+
+        projected = sum(asset['size'] for files in attachments.values() for asset in files) + 25
+        return plan, Mock(side_effect=api), public_manifest, projected
+
+    def test_gitee_stage_prunes_oldest_attachments_until_capacity_fits(self):
         with tempfile.TemporaryDirectory() as directory:
-            plan = {'version': '0.4.7', 'tag': 'v0.4.7', 'source': 'a' * 40, 'revision': 'stable', 'assets': [
-                {'name': 'app.apk', 'size': 10, 'binary': True},
-            ]}
-            publisher = Publisher(plan, {}, directory)
-            publisher.api = Mock(side_effect=[
-                [{'id': 1, 'tag_name': 'v0.4.6'}], [{'id': 2, 'name': 'old.apk', 'size': 999_999_995}],
+            plan, api, _, projected = self.gitee_pruning_fixture(directory)
+            publisher = Publisher(plan, {'gitee': 'DO-NOT-LOG'}, directory)
+            publisher.api = api
+            publisher.check_ci = Mock()
+            publisher.release = Mock(side_effect=lambda channel: {'id': 5})
+            def upload(channel, release, asset):
+                self.assertTrue(publisher.report['giteeCapacity']['fitsVisibleInventory'])
+                self.assertEqual(api.call_args_list.count(call('gitee', '/releases?per_page=100&page=1')), 2)
+            publisher.stage_asset = Mock(side_effect=upload)
+            with patch('publish_release.GITEE_REPOSITORY_ATTACHMENT_LIMIT', projected - 24), \
+                    contextlib.redirect_stdout(io.StringIO()) as stdout:
+                publisher.stage()
+            deletes = [call.args[1] for call in api.call_args_list if call.args[-1] == 'DELETE']
+            self.assertEqual(deletes, ['/releases/2/attach_files/21', '/releases/2/attach_files/22', '/releases/3/attach_files/31'])
+            self.assertEqual(publisher.stage_asset.call_count, 2)
+            self.assertEqual(publisher.report['giteeCapacity']['projectedBytes'], projected - 24)
+            self.assertEqual(publisher.report['giteePrePrune'], [
+                {'tag': 'v0.4.2', 'deletedFiles': ['oldest.apk', 'second.apk'], 'freedBytes': 16},
+                {'tag': 'v0.4.3', 'deletedFiles': ['tied-stale.apk'], 'freedBytes': 8},
             ])
+            events = [json.loads(line) for line in stdout.getvalue().splitlines()]
+            self.assertIn({'stage': 'giteePrePrune', 'status': 'verified', **publisher.report['giteePrePrune'][0]}, events)
+            self.assertNotIn('DO-NOT-LOG', stdout.getvalue() + (Path(directory) / 'report.json').read_text())
+
+    def test_gitee_preflight_and_release_patch_dry_run_preview_without_deleting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            plan, api, public_manifest, projected = self.gitee_pruning_fixture(directory)
+            variants = (parse_args(['--bundle', directory, '--preflight-only']),
+                        publisher_args(patch_args(['--dry-run']), directory, None, None, None))
+            with patch('release_packages.validate_bundle', return_value=plan), \
+                    patch('publish_release.Publisher.api', api), \
+                    patch('publish_release.Publisher.public_prune_manifest', side_effect=public_manifest), \
+                    patch('publish_release.GITEE_REPOSITORY_ATTACHMENT_LIMIT', projected - 10), \
+                    patch.dict('os.environ', {'GITEE_TOKEN': 'DO-NOT-LOG'}), \
+                    patch('publish_release.connect_release_ssh') as connect, contextlib.redirect_stdout(io.StringIO()) as stdout:
+                for args in variants:
+                    with self.subTest(args=args):
+                        result = local_main(args)
+                        self.assertEqual(result['reclaimableBytes'], 54)
+                        self.assertEqual(result['wouldPruneReleases'], ['v0.4.2'])
+                        self.assertFalse(result['fitsVisibleInventory'])
+                        self.assertTrue(result['fitsAfterPruning'])
+                        self.assertIn({'giteeCapacity': result}, [json.loads(line) for line in stdout.getvalue().splitlines()])
+                connect.assert_not_called()
+                self.assertTrue(all(len(call.args) == 2 for call in api.call_args_list))
+                self.assertNotIn('DO-NOT-LOG', stdout.getvalue())
+
+    def test_gitee_capacity_failure_preserves_all_live_and_candidate_references(self):
+        with tempfile.TemporaryDirectory() as directory:
+            plan, api, _, projected = self.gitee_pruning_fixture(directory)
+            publisher = Publisher(plan, {}, directory)
+            publisher.api = api
             publisher.check_ci = Mock()
             publisher.release = Mock()
             publisher.stage_asset = Mock()
-            with self.assertRaisesRegex(ValueError, 'Gitee needs 5 more bytes'):
+            with patch('publish_release.GITEE_REPOSITORY_ATTACHMENT_LIMIT', projected - 59), \
+                    self.assertRaisesRegex(ValueError, 'Gitee needs 5 more bytes'):
                 publisher.stage()
+            deletes = [call.args[1] for call in api.call_args_list if call.args[-1] == 'DELETE']
+            self.assertEqual(deletes, ['/releases/2/attach_files/21', '/releases/2/attach_files/22',
+                                       '/releases/3/attach_files/31', '/releases/1/attach_files/11'])
             publisher.check_ci.assert_not_called()
             publisher.release.assert_not_called()
             publisher.stage_asset.assert_not_called()
             self.assertFalse(publisher.report['giteeCapacity']['fitsVisibleInventory'])
+
+    def test_gitee_prune_stops_when_the_live_manifest_changed_since_planning(self):
+        with tempfile.TemporaryDirectory() as directory:
+            plan, api, _, projected = self.gitee_pruning_fixture(directory)
+            (Path(plan['siteRoot']) / 'releases.json').write_text('{"version": "0.4.8", "platforms": []}')
+            publisher = Publisher(plan, {}, directory)
+            publisher.api = api
+            with patch('publish_release.GITEE_REPOSITORY_ATTACHMENT_LIMIT', projected - 10), \
+                    self.assertRaisesRegex(ValueError, 'Live website releases.json changed since planning'):
+                publisher.check_gitee_capacity(None, mode='prune')
+            self.assertTrue(all(len(call.args) == 2 for call in api.call_args_list))
+
+    def test_gitee_preprune_reads_live_manifests_under_publication_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            plan, api, _, projected = self.gitee_pruning_fixture(directory)
+            work = Path(directory) / 'work'
+            def locked_api(channel, path, method='GET'):
+                if method == 'DELETE':
+                    with self.assertRaisesRegex(RuntimeError, 'Another release phase is running'), \
+                            publication_lock(plan['siteRoot'], fingerprint(plan), work):
+                        self.fail('Pre-upload pruning must hold the publication lock')
+                return api(channel, path, method)
+            request = io.StringIO('{}\n' + json.dumps({'plan': plan, 'documents': None}) + '\n')
+            with patch('publish_release.sys.stdin', request), patch('publish_release.Publisher.api', side_effect=locked_api), \
+                    patch('publish_release.GITEE_REPOSITORY_ATTACHMENT_LIMIT', projected - 7):
+                remote_main(work, 'preprune')
+            report = json.loads((work / 'report.json').read_text())
+            self.assertTrue(report['giteeCapacity']['fitsVisibleInventory'])
+            self.assertEqual(report['giteePrePrune'][0]['deletedFiles'], ['oldest.apk'])
+            self.assertFalse((Path(plan['siteRoot']) / '.release-workflow-owner.json').exists())
+
+    def test_full_gitee_inventory_triggers_locked_pruning_before_package_transfer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            plan, api, _, projected = self.gitee_pruning_fixture(directory)
+            args = parse_args(['--bundle', directory, '--ssh-host', 'example.test', '--stage-only'])
+            ssh, phases = MagicMock(), []
+
+            def command(cmd, **kwargs):
+                phase = cmd.rsplit(' ', 1)[-1]
+                phases.append(phase)
+                stdin, stdout = io.StringIO(), MagicMock()
+                stdin.channel = Mock()
+                stdout.channel.recv_exit_status.return_value = 0
+                return stdin, stdout, Mock()
+
+            def transfer(*args, before_transfer):
+                self.assertEqual(phases, [])
+                before_transfer()
+                phases.append('package transfer')
+
+            ssh.exec_command.side_effect = command
+            with patch('release_packages.validate_bundle', return_value=plan), \
+                    patch('publish_release.Publisher.api', api), patch('publish_release.Publisher.ensure_gitee_source'), \
+                    patch('publish_release.GITEE_REPOSITORY_ATTACHMENT_LIMIT', projected - 10), \
+                    patch('publish_release.release_token', return_value='DO-NOT-LOG'), \
+                    patch('publish_release.connect_release_ssh', return_value=ssh), \
+                    patch('publish_release.stage_inputs', side_effect=transfer):
+                local_main(args)
+            self.assertEqual(phases, ['preprune', 'package transfer', 'stage'])
 
     def test_oversized_gitee_file_is_reported_before_requesting_inventory(self):
         with tempfile.TemporaryDirectory() as directory:

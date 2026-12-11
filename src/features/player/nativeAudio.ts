@@ -73,7 +73,7 @@ export function createNativeAudio(plugin: string, bind?: (callback: (state: Stat
     })
   }
   const setCollection = (id: string, collectionRef?: string) => invoke(`plugin:${plugin}|control`, {action: 'collection', id, collectionRef})
-  const control = (action: NativeControlAction, value = 0, settingsRevision?: number) => invoke(`plugin:${plugin}|control`, {action, value, ...(settingsRevision !== undefined ? {settingsRevision} : {})})
+  const control = (action: NativeControlAction, value = 0, settingsRevision?: number, playback?: {id: string; session?: string}) => invoke(`plugin:${plugin}|control`, {action, value, ...playback, ...(settingsRevision !== undefined ? {settingsRevision} : {})})
   const snapshot = async () => {
     const observed = order.latest
     const state = await invoke<State>(`plugin:${plugin}|snapshot`)

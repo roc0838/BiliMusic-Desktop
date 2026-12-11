@@ -5,6 +5,7 @@ import type {PlaylistSelection} from './playlistSelection'
 
 export type TrackMenuActions = {
   visibilityScope?: string
+  startSelection?: () => void
   openParts?: () => void
   play?: () => void
   playNext?: () => void
@@ -13,7 +14,7 @@ export type TrackMenuActions = {
   editLyrics?: boolean
   removeDownload?: () => void
 }
-type Menu = TrackMenuActions & {track: Track; x: number; y: number; playlistId?: string; tracks?: Track[]; openParts?: () => void; play?: () => void}
+type Menu = TrackMenuActions & {track: Track; x: number; y: number; playlistId?: string; tracks?: Track[]}
 export const useTrackActions = create<{menu: Menu | null; adding: PlaylistSelection | null}>(() => ({menu: null, adding: null}))
 export function showTrackMenu(event: MouseEvent, track: Track, playlistId?: string, tracks?: Track[], actions?: TrackMenuActions) {
   event.preventDefault()

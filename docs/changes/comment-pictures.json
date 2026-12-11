@@ -1,0 +1,5 @@
+{
+  "kind": "added",
+  "platforms": ["mac", "mac-intel", "windows", "windows-arm64", "linux-x64-deb", "linux-x64-appimage", "linux-arm64-deb", "linux-arm64-appimage", "ios", "android", "ohos"],
+  "summary": "显示哔哩哔哩评论和回复中的图片，点击缩略图可查看大图并切换同一条评论中的图片。"
+}

@@ -10,6 +10,8 @@ import {LargeBatchMatch} from './BatchMatch'
 import {LinkedMatchStatus, LinkedSelectionActions} from '../features/library/LinkedSelectionActions'
 import {useLinkedFolderRefresh} from '../features/library/useLinkedFolderRefresh'
 import {BatchTrackActions, useTrackSelection} from '../features/library/useTrackSelection'
+import {selectionScope} from '../features/library/useMultipartSelection'
+import {resolveSelectedTracks} from '../features/library/linkedSelection'
 import {PlaylistPicker} from '../features/library/PlaylistPicker'
 import {trackHidden, videoScope, type VisibilityOrigin} from '../domain/contentVisibility'
 import {useManagedVisibilityScope} from '../shared/useManagedVisibilityScope'
@@ -58,7 +60,7 @@ import {ListBackToTop} from '../shared/ListBackToTop'
 import {useOrganizer, type Organizer} from '../shared/useOrganizer'
 import {linkedFolderKey} from '../services/linkedFolders'
 import {openBiliVerification} from '../services/biliRequestStatus'
-import {applyLinkedTrackOverrides, useLinkedMatchedCovers} from '../services/linkedMatchedCovers'
+import {applyLinkedTrackOverrides, refreshVideoTrackOverrides, useLinkedMatchedCovers} from '../services/linkedMatchedCovers'
 import {usePlayerStore, type QueueSource} from '../features/player/playerStore'
 import {useImportedPlaylist} from '../features/library/useImportedPlaylist'
 import {canEditPlaylistTracks} from '../features/library/playlistEditing'
@@ -374,8 +376,10 @@ export function TrackRows({
   organizer,
   listRef,
   currentRowId,
-  localPlayback
+  localPlayback,
+  selection
 }: {
+  readonly selection?: Pick<ReturnType<typeof useTrackSelection>, 'ids' | 'toggle'>
   readonly listRef?: React.Ref<HTMLDivElement>
   readonly currentRowId?: string
   readonly organizer?: Organizer
@@ -416,15 +420,26 @@ export function TrackRows({
     onPlayed?.()
   }
   return (
-    <div className="large-tracks" ref={listRef} {...organizer?.listProps}>
+    <div className="large-tracks" data-track-selecting={(selection && selection.ids.size > 0) || undefined} ref={listRef} {...organizer?.listProps}>
       {tracks.map((track, index) => {
         const unavailable = offlineUnavailable(track, offline) || (!offline.offline && track.sourceExpired)
         const origin = track.titleOverridden ? undefined : origins.get(track.id)
         const hidden = visibilityScope && trackHidden(track, visibilityScope, rules)
+        const checked = selection?.ids.has(track.id)
+        const SelectionIcon = checked ? SquareCheck : Square
+        const position = track.id === id && status === 'playing' ? <span className="large-playing-mark">ııı</span> : index + 1
         return (
           <div {...organizer?.rowProps(track.id)} data-current-row={track.id === currentRowId ? track.id : undefined} data-offline-unavailable={unavailable || undefined} className={`large-track${track.id === id ? ' current' : ''}${hidden ? ' visibility-hidden' : ''}`} key={track.id}>
-            <button disabled={unavailable || Boolean(hidden)} className="large-track-main" data-focus={`track-${track.id}`} aria-busy={pendingVideo === track.source.bvid || undefined} onClick={() => playTrack(track)}>
-              <span className="large-track-number">{track.id === id && status === 'playing' ? <span className="large-playing-mark">ııı</span> : index + 1}</span>
+            <button
+              disabled={!selection && (unavailable || Boolean(hidden))}
+              className="large-track-main"
+              role={selection ? 'checkbox' : undefined}
+              aria-checked={checked}
+              data-focus={`track-${track.id}`}
+              aria-busy={pendingVideo === track.source.bvid || undefined}
+              onClick={() => (selection ? selection.toggle(track.id) : playTrack(track))}
+            >
+              <span className="large-track-number">{selection ? <SelectionIcon /> : position}</span>
               <TrackRowArt track={track} cover={origin?.coverUrl || track.coverUrl} videoEntry={Boolean(onOpen) && !offline.offline} />
               <span className="large-track-copy">
                 <strong>{playlistTrackTitle(track, origin)}</strong>
@@ -435,16 +450,17 @@ export function TrackRows({
               </span>
               <span className="large-track-duration">{formatTrackDuration(track.durationSeconds)}</span>
             </button>
-            {onFavorite && !organizer?.editing && (
+            {!selection && onFavorite && !organizer?.editing && (
               <button type="button" className="large-icon large-track-favorite" data-focus={`favorite-${track.id}`} data-liked={track.liked || undefined} aria-label={`${track.liked ? '取消喜欢' : '添加喜欢'} ${track.title}`} onClick={() => onFavorite(track)}>
                 <Heart fill={track.liked ? 'currentColor' : 'none'} />
               </button>
             )}
-            {organizer?.handle(track.id, 'large-icon large-track-more') ?? (
-              <button className="large-icon large-track-more" data-focus={`more-${track.id}`} aria-label={`${track.title}的更多操作`} onClick={() => onMore(track)}>
-                <MoreHorizontal />
-              </button>
-            )}
+            {!selection &&
+              (organizer?.handle(track.id, 'large-icon large-track-more') ?? (
+                <button className="large-icon large-track-more" data-focus={`more-${track.id}`} aria-label={`${track.title}的更多操作`} onClick={() => onMore(track)}>
+                  <MoreHorizontal />
+                </button>
+              ))}
           </div>
         )
       })}
@@ -834,10 +850,12 @@ export function LargeCollection({
   const season = parseSeasonReference(item.bvid),
     [filter, setFilter] = useFilter(filterState)
   const opener = useVideoEntry(navigate, item.bvid)
+  const client = useQueryClient()
   const {detail, offline, fallback, error, loading, refresh} = useCollectionCatalog(item)
   const sections = detail?.catalog?.sections
-  const {byPart} = useLinkedMatchedCovers(season ? [] : [item.bvid])
-  const catalogTracks = detail?.catalog ? seasonTracks(detail.catalog) : (detail?.tracks ?? [])
+  const catalogTracks = useMemo(() => (detail?.catalog ? seasonTracks(detail.catalog) : (detail?.tracks ?? [])), [detail])
+  const ids = useMemo(() => catalogTracks.map(track => track.source.bvid), [catalogTracks])
+  const {byPart} = useLinkedMatchedCovers(ids)
   const catalogCount = detail?.catalog ? detail.catalog.tracks.length + detail.unavailable : new Set(catalogTracks.map(track => track.source.bvid)).size
   const collectionTracks = catalogTracks.map(track => applyLinkedTrackOverrides(track, byPart.get(track.id)))
   const progress = useCollectionProgress(item.bvid, !parentRef)
@@ -850,6 +868,8 @@ export function LargeCollection({
   const [selectedSection, setSelectedSection] = useSeasonSection(item.bvid, sections)
   const ordered = sortTracks(filterSeasonSection(collectionTracks, sections, selectedSection), sorting.rule, sorting.dates, sorting.playCounts)
   const tracks = ordered.filter(t => (shown || !isHidden(t)) && matchesTrackSearch(t, filter))
+  const selection = useTrackSelection(tracks)
+  const [addingSelected, setAddingSelected] = useState<Track[]>([])
   const resumeTracks = sortTracks(collectionTracks, sorting.rule, sorting.dates, sorting.playCounts)
   const canPlay = (track: Track) => !isHidden(track) && offlineEntries(track, offline).some(part => !isHidden(part))
   const checkpoint = parentRef ? undefined : progress.data
@@ -907,6 +927,12 @@ export function LargeCollection({
         </div>
         <div className="large-toolbar">
           <ListSort entity={`collection:${item.bvid}`} />
+          {!selection.selecting && (
+            <button type="button" data-focus="collection-multiselect" disabled={!tracks.length} onClick={selection.enter}>
+              <ListChecks />
+              多选
+            </button>
+          )}
           <DownloadListButton tracks={tracks} visibilityScope={scope} />
           {canResume && (
             <button type="button" onClick={() => void play(checkpoint)}>
@@ -927,6 +953,23 @@ export function LargeCollection({
       <SeasonSections sections={sections} selected={selectedSection} onChange={setSelectedSection} />
       {scope && <VisibilityControls scope={scope} rules={rules} shown={shown} onShow={setShown} tracks={catalogTracks} />}
       <ListFilter value={filter} onChange={setFilter} />
+      {selection.selecting && (
+        <BatchTrackActions
+          selection={selection}
+          total={tracks.length}
+          selectionStatus={`已选 ${selectionScope(selection.selected)}`}
+          toolbarClass="large-toolbar large-linked-selection"
+          allowAutoMatch
+          allowNewTracks
+          resolveTracks={async (selected, current) => {
+            const result = await resolveSelectedTracks(fallback ? selected.flatMap(track => offlineEntries(track, offline)) : selected, current)
+            return result && {...result, tracks: result.tracks.filter(track => shown || !isHidden(track)).map(track => applyLinkedTrackOverrides(track, byPart.get(track.id)))}
+          }}
+          downloadScope={queueScope}
+          onMatched={() => refreshVideoTrackOverrides(client)}
+          onChoosePlaylist={setAddingSelected}
+        />
+      )}
       <Failure error={opener.error || (playError ? new Error(playError) : null)} />
       {fallback && !loading && (
         <p className="large-muted" role="status">
@@ -946,6 +989,7 @@ export function LargeCollection({
         <TrackRows
           visibilityScope={queueScope}
           tracks={tracks}
+          selection={selection.selecting ? selection : undefined}
           playbackTracks={ordered}
           source={source}
           onMore={track => onMore(track, scope)}
@@ -960,6 +1004,17 @@ export function LargeCollection({
                   )
               : undefined
           }
+        />
+      )}
+      {addingSelected.length > 0 && (
+        <PlaylistPicker
+          selection={{items: addingSelected.map(track => ({kind: 'track', track}))}}
+          onClose={() => setAddingSelected([])}
+          renderDialog={(body, close) => (
+            <LargeDialog title="收藏到歌单" onClose={close} className="large-linked-picker">
+              {body}
+            </LargeDialog>
+          )}
         />
       )}
     </>

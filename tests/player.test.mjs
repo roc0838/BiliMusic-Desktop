@@ -5,7 +5,8 @@ import {build} from 'esbuild'
 
 const output = await build({
   stdin: {
-    contents: "export * from './src/features/player/playerStore'; export {useContentVisibility} from './src/services/contentVisibility'; export {indexOfflineTracks,useOfflinePlayback} from './src/features/player/offlinePlayback'; export {setLoudnessPreference,useLoudnessSettings} from './src/services/loudness'",
+    contents:
+      "export * from './src/features/player/playerStore'; export {useContentVisibility} from './src/services/contentVisibility'; export {indexOfflineTracks,useOfflinePlayback} from './src/features/player/offlinePlayback'; export {setLoudnessMode,setLoudnessPreference,useLoudnessSettings} from './src/services/loudness'",
     resolveDir: process.cwd()
   },
   bundle: true,
@@ -40,7 +41,8 @@ const output = await build({
       export const recordPlayedTrack = track => globalThis.testApi.record(track);
       export const getVideoParts = async () => ({ parts: [] });
       export const getTrackPlaybackUrl = (track, refresh) => globalThis.testApi.resolve(track, refresh);
-      export const getTrackPlaybackPlan = async (t,r,p,o) => globalThis.testApi.plan ? globalThis.testApi.plan(t,r,p,o) : ({url:await getTrackPlaybackUrl(t,r)});
+      export const configureLoudnessMode = async (...args) => globalThis.testApi.configureLoudness?.(...args) ?? {gainDb: 0};
+      export const getTrackPlaybackPlan = async (t,r,p,o,l) => globalThis.testApi.plan ? globalThis.testApi.plan(t,r,p,o,l) : ({url:await getTrackPlaybackUrl(t,r)});
     `
         }))
       }
@@ -348,6 +350,28 @@ test('restored Bilibili covers use HTTPS allowed by the desktop CSP', () => {
   listeners.pagehide()
 })
 
+test('fresh and legacy snapshots without a repeat preference default to list repeat', async () => {
+  for (const snapshot of [undefined, {state: {volume: 0.25}, version: 0}]) {
+    const {store, listeners} = setup(snapshot)
+    assert.equal(store.getState().repeatMode, 'all')
+    assert.equal(store.getState().shuffled, false)
+    await store.getState().playFromList([track('1'), track('2')], '2')
+    await store.getState().next(true)
+    assert.equal(store.getState().current.id, '1')
+    listeners.pagehide()
+  }
+})
+
+test('explicitly persisted repeat modes keep their end-of-queue behavior', async () => {
+  for (const [repeatMode, nextId] of [['off', '2'], ['all', '1'], ['one', '2']]) {
+    const {store, listeners} = setup({state: {current: track('2'), queue: [track('1'), track('2')], repeatMode}, version: 0})
+    assert.equal(store.getState().repeatMode, repeatMode)
+    await store.getState().next(true)
+    assert.equal(store.getState().current.id, nextId)
+    listeners.pagehide()
+  }
+})
+
 test('one playback mode control cycles mutually exclusive modes and persists them', async () => {
   const {store, listeners, storage} = setup()
   const modes = []
@@ -356,12 +380,11 @@ test('one playback mode control cycles mutually exclusive modes and persists the
     modes.push([store.getState().shuffled, store.getState().repeatMode])
   }
   assert.deepEqual(modes, [
-    [false, 'all'],
     [false, 'one'],
     [true, 'all'],
-    [false, 'off']
+    [false, 'off'],
+    [false, 'all']
   ])
-  store.getState().cyclePlaybackMode()
   store.getState().cyclePlaybackMode()
   store.setState({queue: [track('1'), track('2')], current: track('1')})
   await store.getState().next(true)
@@ -1148,6 +1171,39 @@ test('late gain plans cannot change a newer track, and latest toggle wins during
   listeners.pagehide()
 })
 
+test('queue changes preserve a resolving gain plan and a mode change updates the loaded track', async () => {
+  const {store, audio, listeners, module} = setup()
+  module.setLoudnessMode('global')
+  const source = deferred()
+  const entered = deferred()
+  const configured = []
+  testApi.configureLoudness = (...args) => {
+    configured.push(args)
+    return {gainDb: -9}
+  }
+  testApi.plan = async (_track, _refresh, _preferOnline, _offline, loudness) => {
+    entered.resolve(loudness)
+    return source.promise
+  }
+  const items = ['1', '2', '3'].map(track)
+  const loading = store.getState().playFromList(items, '2')
+  const options = await entered.promise
+  assert.deepEqual(options, {mode: 'global', revision: options.revision})
+  store.getState().removeFromQueue('1')
+  source.resolve({url: 'local://reordered', loudnessGainDb: -3})
+  await loading
+  await store.getState().playFromList([items[1], track('4')], '2')
+  assert.deepEqual(configured, [])
+  assert.ok(Math.abs(audio[0].volume - 0.7 * Math.pow(10, -3 / 20)) < 1e-9)
+
+  module.setLoudnessMode('local')
+  await module.applyLoudnessSetting()
+  const [[, , revision]] = configured
+  assert.deepEqual(configured, [['local', '2', revision]])
+  assert.ok(revision > options.revision)
+  listeners.pagehide()
+})
+
 test('prepared quality candidates stay silent and commit only one fresh gain', async () => {
   const h = setup(),
     {store, audio, listeners} = h
@@ -1267,6 +1323,7 @@ test('a newly hidden resume checkpoint picks the next source row at zero, then w
 test('hiding an audible middle row preserves the next position, and hiding the last row ends playback', async () => {
   const {store, module} = setup(),
     rows = ['1', '2', '3', '4'].map(track)
+  store.setState({repeatMode: 'off'})
   await store.getState().playFromList(rows, '3', {kind: 'video', title: 'video'})
   module.useContentVisibility.setState({rules: [{scope: 'video:BVTEST00001', target: 'cid:3', hidden: true}]})
   await store.getState().next(true)
@@ -1301,6 +1358,7 @@ test('unmanaged search playback and late season adoption ignore old hiding rules
 
 test('offline playback keeps the original order and skips songs without complete local audio', async () => {
   const {store, module} = setup()
+  store.setState({repeatMode: 'off'})
   const tracks = ['1', '2', '3', '4'].map(track)
   const played = []
   globalThis.testApi.plan = async (song, _refresh, _preferOnline, offlineOnly) => {

@@ -27,6 +27,7 @@ impl LoudnessRepository {
         }
         Ok(descriptor)
     }
+
     pub fn save_for_session(
         c: &Connection,
         expected_session: &str,

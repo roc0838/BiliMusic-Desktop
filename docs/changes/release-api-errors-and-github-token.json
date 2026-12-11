@@ -1,0 +1,5 @@
+{
+  "kind": "internal",
+  "platforms": ["all"],
+  "summary": "发布日志显示脱敏后的 API 错误详情，GitHub 发布支持配置专用令牌。"
+}

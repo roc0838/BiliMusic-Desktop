@@ -1,0 +1,6 @@
+{
+  "kind": "fixed",
+  "platforms": ["windows", "windows-arm64"],
+  "summary": "Windows 任务栏预览沿用主窗口图标，并在注册后将预览标签设为活动标签。",
+  "pr": 121
+}

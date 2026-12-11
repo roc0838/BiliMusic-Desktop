@@ -1,3 +1,5 @@
+import {SongRecognitionSettings} from './SongRecognitionSettings'
+import {ThemeSettings} from './ThemeSettings'
 import {TextSizeSettings} from './TextSizeSettings'
 import {PluginThemeSetting} from './PluginThemeSetting'
 import {PluginIconThemeSetting} from './PluginIconThemeSetting'
@@ -22,10 +24,8 @@ import {ResumeSettings} from './ResumeSettings'
 import {SyncSettings} from '../sync/SyncSettings'
 import {isMobile, isIOS, isOHOS, isAndroid} from '../../services/platform'
 import {AndroidDownloadDestinationField} from '../downloads/AndroidDownloadDestination'
-import {Cloud, Download, FolderOpen, HardDrive, LoaderCircle, Moon, Sun} from '../../shared/icons'
+import {Cloud, Download, FolderOpen, HardDrive, LoaderCircle} from '../../shared/icons'
 import {SettingsDisclosure} from './SettingsDisclosure'
-import {systemThemeSupported, useThemeStore} from '../../services/theme'
-import {ThemeSystemIcon} from '../../shared/ThemeSystemIcon'
 import {useEffect, useState} from 'react'
 import {useQuery} from '@tanstack/react-query'
 import {commandErrorMessage, inDesktopShell} from '../../services/desktopApi'
@@ -35,9 +35,6 @@ import {syncStatus} from '../../services/sync'
 export function SettingsView({embedded = false, onOpenExtensions, onOpenPluginSettings}: {readonly embedded?: boolean; readonly onOpenExtensions: () => void; readonly onOpenPluginSettings: () => void}) {
   const runtimeAttention = useSyncAttention(state => state.library || state.statistics)
   const reveal = useSyncAttention(state => state.reveal)
-  const themePreference = useThemeStore(state => state.preference),
-    setTheme = useThemeStore(state => state.setTheme),
-    followsSystem = systemThemeSupported()
   const desktopDownloadDirectory = !isMobile && inDesktopShell
   const [downloadDirectory, setDownloadDirectory] = useState('')
   const [loading, setLoading] = useState(true),
@@ -71,31 +68,7 @@ export function SettingsView({embedded = false, onOpenExtensions, onOpenPluginSe
       <section className="settings-group" aria-labelledby="settings-appearance">
         <h3 id="settings-appearance">外观</h3>
         <div className="settings-group-body">
-          <div className="settings-card">
-            <div className="settings-icon">
-              <Sun />
-            </div>
-            <div>
-              <strong>主题</strong>
-              <small>选择你喜欢的明暗</small>
-            </div>
-            <div className="theme-options" role="group" aria-label="主题外观">
-              <button type="button" className={themePreference === 'dark' ? 'selected' : ''} aria-pressed={themePreference === 'dark'} onClick={() => setTheme('dark')}>
-                <Moon size={14} />
-                <span>深色</span>
-              </button>
-              <button type="button" className={themePreference === 'light' ? 'selected' : ''} aria-pressed={themePreference === 'light'} onClick={() => setTheme('light')}>
-                <Sun size={14} />
-                <span>浅色</span>
-              </button>
-              {followsSystem && (
-                <button type="button" className={themePreference === 'system' ? 'selected' : ''} aria-pressed={themePreference === 'system'} onClick={() => setTheme('system')}>
-                  <ThemeSystemIcon size={14} />
-                  <span>跟随系统</span>
-                </button>
-              )}
-            </div>
-          </div>
+          <ThemeSettings />
           <TextSizeSettings />
           <PluginThemeSetting />
           <PluginIconThemeSetting />
@@ -125,6 +98,7 @@ export function SettingsView({embedded = false, onOpenExtensions, onOpenPluginSe
         <div className="settings-group-body">
           <LocalDataSettings />
           <AutoMatchLinkedSetting />
+          <SongRecognitionSettings />
           <SettingsDisclosure
             icon={attention ? <TriangleAlert className="sync-warning-icon" /> : <Cloud />}
             title={<span className="sync-entry-title">云同步{attention && <span className="sync-warning-label">待处理</span>}</span>}

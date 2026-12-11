@@ -246,6 +246,7 @@ mod tests {
             raw_text: "[00:01]一句".into(),
             parsed_json: r#"[{"timeMs":1000,"text":"一句","words":[{"startTimeMs":1000,"endTimeMs":1200,"text":"一句"}]}]"#.into(),
             bias_ms: -200,
+            bias_source: crate::infrastructure::repositories::lyrics::LyricBiasSource::Manual,
             selected_manually: true,
             write_token: "selection".into(),
             account_session: read_selection(&connection, "absent").unwrap().0,

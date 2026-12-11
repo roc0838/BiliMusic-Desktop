@@ -377,6 +377,7 @@ mod tests {
             uploader_name: "音乐".into(),
             access: None,
             play_count: Some(100),
+            comment_count: None,
             published_at: Some(1),
             season: None,
             parts: vec![VideoPart {
@@ -470,6 +471,7 @@ mod tests {
         let video = VideoParts {
             access: None,
             play_count: Some(100),
+            comment_count: None,
             published_at: Some(1),
             bvid: bvid.into(),
             aid: 1,
@@ -538,6 +540,7 @@ mod tests {
         let video = VideoParts {
             access: None,
             play_count: Some(0),
+            comment_count: None,
             published_at: None,
             bvid: input.bvid.clone(),
             aid: 1,

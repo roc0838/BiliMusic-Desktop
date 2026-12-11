@@ -10,7 +10,13 @@ export function playerViewportLayout(width: number, height: number) {
   return {density, wideMedia: density !== 'regular' && width >= 720} as const
 }
 
-export function lyricRowCount(availableHeight: number, supplemental: boolean) {
+export function lyricRowCount(availableHeight: number, supplemental: boolean, fullStageFontSize = 0) {
+  if (fullStageFontSize > 0) {
+    // Account for the primary and supplemental line heights, padding and gaps.
+    const minimumRow = fullStageFontSize * (supplemental ? 2.04 : 1.2) + (supplemental ? 12 : 8)
+    const rows = (availableHeight + 6) / (minimumRow + 6)
+    return rows >= 5 ? 5 : rows >= 3 ? 3 : 1
+  }
   if (availableHeight < (supplemental ? 210 : 156)) return 1
   if (availableHeight < (supplemental ? 360 : 300)) return 3
   return !supplemental && availableHeight >= 560 ? 7 : 5

@@ -182,6 +182,8 @@ pub struct SearchItem {
     pub cover_url: String,
     pub duration_seconds: u64,
     pub play_count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment_count: Option<u64>,
     pub description: String,
 }
 
@@ -192,6 +194,8 @@ pub struct VideoParts {
     pub access: Option<VideoAccess>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub play_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment_count: Option<u64>,
     pub published_at: Option<u64>,
     pub bvid: String,
     pub aid: i64,
@@ -413,8 +417,23 @@ struct SearchVideo {
     duration: String,
     #[serde(default)]
     play: u64,
+    #[serde(
+        default,
+        rename = "review",
+        deserialize_with = "deserialize_optional_count"
+    )]
+    comment_count: Option<u64>,
     #[serde(default)]
     description: String,
+}
+
+fn deserialize_optional_count<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_u64()
+        .or_else(|| value.as_str()?.trim().parse().ok()))
 }
 
 #[derive(Deserialize)]
@@ -504,6 +523,8 @@ struct ChargeLevel {
 struct VideoStats {
     #[serde(default)]
     view: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_optional_count")]
+    reply: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -1100,7 +1121,8 @@ impl BilibiliProvider {
                     uploader_id: detail.owner.mid,
                     cover_url: normalize_url(&detail.pic),
                     duration_seconds: detail.duration,
-                    play_count: detail.stat.and_then(|stat| stat.view).unwrap_or(0),
+                    play_count: detail.stat.as_ref().and_then(|stat| stat.view).unwrap_or(0),
+                    comment_count: detail.stat.and_then(|stat| stat.reply),
                     description: detail.desc.unwrap_or_default(),
                 }]
             } else {
@@ -1138,6 +1160,7 @@ impl BilibiliProvider {
                     cover_url: normalize_url(&item.pic),
                     duration_seconds: parse_duration(&item.duration),
                     play_count: item.play,
+                    comment_count: item.comment_count,
                     description: clean_html(&item.description),
                 })
                 .collect(),
@@ -1396,7 +1419,8 @@ impl BilibiliProvider {
         }
         Ok(VideoParts {
             access: detail.access.kind(charge.as_ref()),
-            play_count: detail.stat.and_then(|stat| stat.view),
+            play_count: detail.stat.as_ref().and_then(|stat| stat.view),
+            comment_count: detail.stat.and_then(|stat| stat.reply),
             published_at: detail.pubdate.filter(|date| *date > 0),
             bvid: detail.bvid,
             aid: detail.aid,
@@ -2349,6 +2373,101 @@ fn suggestion_words(value: &serde_json::Value) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn search_exposes_review_counts_from_the_existing_response() {
+        use axum::{Json, Router, routing::get};
+        use serde_json::json;
+
+        let app = Router::new().route(
+            "/x/web-interface/search/type",
+            get(|| async {
+                Json(json!({"code": 0, "data": {"result": [
+                    {"review": 92}, {"review": "123"}, {"review": 0}, {"review": "0"},
+                    {}, {"review": null}, {"review": "invalid"}, {"review": -1}
+                ]}}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut provider = super::BilibiliProvider::new().unwrap();
+        provider.api_origin = format!("http://{}", listener.local_addr().unwrap());
+        provider.requests = super::Arc::new(super::requests::Policy::new(None));
+        *provider.search_session.lock().await = true;
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let page = provider.search("music", 1, 20).await.unwrap();
+        let counts: Vec<_> = page.items.iter().map(|item| item.comment_count).collect();
+        assert_eq!(
+            counts,
+            [
+                Some(92),
+                Some(123),
+                Some(0),
+                Some(0),
+                None,
+                None,
+                None,
+                None
+            ]
+        );
+        let items = serde_json::to_value(page.items).unwrap();
+        assert_eq!(items[2]["commentCount"], 0);
+        assert!(items[4].get("commentCount").is_none());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn video_parts_and_direct_search_expose_stat_reply() {
+        use axum::{Json, Router, extract::Query, routing::get};
+        use serde_json::json;
+        use std::collections::HashMap;
+
+        let app = Router::new().route(
+            "/x/web-interface/view",
+            get(|Query(query): Query<HashMap<String, String>>| async move {
+                let bvid = &query["bvid"];
+                let mut data = json!({
+                    "bvid": bvid, "aid": 7, "title": "Video", "pic": "",
+                    "owner": {"mid": 1, "name": "Owner"},
+                    "pages": [{"cid": 7, "page": 1, "part": "Song", "duration": 240}]
+                });
+                match bvid.as_str() {
+                    "BV1GJ411x7h7" => data["stat"] = json!({"view": 42, "reply": 9}),
+                    "BV1Wr4218772" => data["stat"] = json!({"view": 42, "reply": 0}),
+                    "BV1Xt4y1m7v3" => data["stat"] = json!({"view": 42}),
+                    _ => {}
+                }
+                Json(json!({"code": 0, "data": data}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut provider = super::BilibiliProvider::new().unwrap();
+        provider.api_origin = format!("http://{}", listener.local_addr().unwrap());
+        provider.requests = super::Arc::new(super::requests::Policy::new(None));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        for (bvid, expected) in [
+            ("BV1GJ411x7h7", Some(9)),
+            ("BV1Wr4218772", Some(0)),
+            ("BV1Xt4y1m7v3", None),
+            ("BV1AB411x7h8", None),
+        ] {
+            let detail = provider.video_parts(bvid).await.unwrap();
+            let items = provider
+                .search(&format!("https://www.bilibili.com/video/{bvid}"), 1, 20)
+                .await
+                .unwrap()
+                .items;
+            assert_eq!(detail.comment_count, expected);
+            assert_eq!(items[0].comment_count, expected);
+            let serialized = serde_json::to_value(detail).unwrap();
+            assert_eq!(
+                serialized.get("commentCount").and_then(|v| v.as_u64()),
+                expected
+            );
+        }
+        server.abort();
+    }
+
     #[tokio::test]
     async fn not_found_playback_probes_the_video_before_skipping() {
         use super::{BilibiliProvider, RequestPriority};

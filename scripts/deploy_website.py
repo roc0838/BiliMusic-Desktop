@@ -37,6 +37,8 @@ MANIFESTS = {'/api/v1/releases': 'releases.json', '/api/v1/updater': 'updater.js
 ENDPOINTS = ('/', '/plugins', *MANIFESTS, '/api/v1/plugin-stats', '/plugin-registry/index-v4.json')
 REQUIRED = {'Dockerfile', 'package.json', 'package-lock.json', 'server.mjs',
             'public/index.html', 'public/plugins.html'}
+CATALOG_FILES = {'music-lexicon-characters.json', 'data/music-lexicon/artist-songs.idx.json',
+                 'data/music-lexicon/artist-songs.dat'}
 HOST_CONFIG_FIELDS = (
     'NetworkMode', 'ReadonlyRootfs', 'CapDrop', 'SecurityOpt', 'CgroupnsMode', 'IpcMode',
     'Runtime', 'RestartPolicy', 'Memory', 'MemorySwap', 'ShmSize', 'LogConfig', 'Binds',
@@ -102,6 +104,7 @@ def code_path(name):
                    or part.startswith('.env') for part in path.parts)):
         return False
     return (name in {'Dockerfile', '.dockerignore', 'package.json', 'package-lock.json'}
+            or name in CATALOG_FILES
             or len(path.parts) == 1 and path.suffix == '.mjs'
             or len(path.parts) > 1 and path.parts[0] in {'public', 'scripts'})
 

@@ -32,6 +32,178 @@
 .settings-disclosure-heading small { color:var(--muted); }
 .settings-disclosure-chevron { flex:none;color:var(--muted);transition:transform 140ms ease; }
 .settings-disclosure[open] .settings-disclosure-chevron { transform:rotate(180deg); }
+/* Theme and loudness use the same full-width capsule inside their disclosures. */
+.settings-card .theme-options {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  grid-gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--base);
+}
+.settings-card .theme-options > button {
+  display: grid;
+  grid-auto-flow: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  min-width: 0;
+  padding: 6px 4px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--text-12-5);
+  font-weight: 550;
+  overflow-wrap: anywhere;
+  transition: background 150ms ease, color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+@media (hover: hover) {
+  .settings-card .theme-options > button:hover:not(.selected) {
+    color: var(--ink);
+    background: var(--settings-segment-hover, var(--panel));
+  }
+}
+.settings-card .theme-options > button.selected {
+  color: var(--cyan);
+  font-weight: 650;
+  border-color: var(--settings-segment-border, var(--cyan));
+  background: var(--settings-segment-selected, var(--panel-raised));
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .14);
+}
+:root[data-theme="light"] .settings-card .theme-options {
+  background: var(--panel-raised);
+}
+:root[data-theme="light"] .settings-card .theme-options > button.selected {
+  background: var(--panel);
+  box-shadow: 0 2px 8px rgba(26, 48, 74, .09);
+}
+.settings-card .theme-options > button > svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-right: 5px;
+}
+@media (pointer: coarse) {
+  .settings-card .theme-options > button { min-height: 44px; }
+}
+[data-layout="large"] .settings-card .theme-options > button {
+  min-height: var(--large-target);
+  font-size: var(--text-rem-1);
+}
+[data-layout="large"] .settings-card .theme-options > button > svg {
+  width: 20px;
+  height: 20px;
+}
+.settings-disclosure-note,
+.settings-disclosure-error {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: var(--text-12);
+  line-height: 1.5;
+}
+.settings-disclosure-error { color: var(--danger, var(--coral)); }
+[data-layout="large"] .settings-disclosure-note,
+[data-layout="large"] .settings-disclosure-error { font-size: var(--text-rem-0-9); }
+
+.song-recognition-lexicon {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  color: var(--ink);
+  font-size: var(--text-12);
+  line-height: 1.5;
+}
+.song-recognition-lexicon > div { display: grid; min-width: 0; gap: 3px; overflow-wrap: anywhere; }
+.settings-card .song-recognition-lexicon small { white-space: normal; color: var(--muted); margin: 0; }
+.song-recognition-lexicon > button { flex: none; }
+@media (pointer: coarse) {
+  .song-recognition-lexicon > button { min-height: 44px; }
+}
+[data-layout="large"] .song-recognition-lexicon { font-size: var(--text-rem-0-9); }
+
+input.settings-range-slider[type="range"] {
+  display: block;
+  width: 100%;
+  height: 36px;
+  margin: 0;
+}
+input.settings-range-slider[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+}
+input.settings-range-slider[type="range"]::-moz-range-track,
+input.settings-range-slider[type="range"]::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+}
+input.settings-range-slider[type="range"]::-webkit-slider-thumb {
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: var(--cyan);
+  opacity: 1;
+  transform: none;
+  box-shadow: none;
+}
+/* Gecko centers the thumb itself. WebKit needs the negative margin above. */
+input.settings-range-slider[type="range"]::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--cyan);
+  opacity: 1;
+  transform: none;
+  box-shadow: none;
+}
+@supports (color: color-mix(in srgb, white, black)) {
+  .settings-card .theme-options {
+    --settings-segment-hover: color-mix(in srgb, var(--ink) 5%, transparent);
+    --settings-segment-border: color-mix(in srgb, var(--cyan) 34%, var(--line));
+    --settings-segment-selected: color-mix(in srgb, var(--cyan) 10%, var(--panel));
+  }
+  .settings-range-slider {
+    --settings-slider-halo: color-mix(in srgb, var(--cyan) 22%, transparent);
+  }
+}
+/* Apply hover feedback only when the pointer actually supports hovering. */
+input.settings-range-slider[type="range"]:active::-webkit-slider-thumb,
+input.settings-range-slider[type="range"]:focus-visible::-webkit-slider-thumb {
+  transform: scale(1.15);
+  box-shadow: 0 0 0 4px var(--settings-slider-halo, var(--line));
+}
+input.settings-range-slider[type="range"]:active::-moz-range-thumb,
+input.settings-range-slider[type="range"]:focus-visible::-moz-range-thumb {
+  transform: scale(1.15);
+  box-shadow: 0 0 0 4px var(--settings-slider-halo, var(--line));
+}
+@media (hover: hover) {
+  input.settings-range-slider[type="range"]:hover::-webkit-slider-thumb {
+    transform: scale(1.15);
+    box-shadow: 0 0 0 4px var(--settings-slider-halo, var(--line));
+  }
+  input.settings-range-slider[type="range"]:hover::-moz-range-thumb {
+    transform: scale(1.15);
+    box-shadow: 0 0 0 4px var(--settings-slider-halo, var(--line));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  input.settings-range-slider[type="range"]::-webkit-slider-thumb { transition: none; }
+  input.settings-range-slider[type="range"]::-moz-range-thumb { transition: none; }
+}
+@media (pointer: coarse) {
+  .settings-range-slider { min-height: 44px; }
+}
+[data-layout="large"] .settings-range-slider { min-height: var(--large-target); }
+
 .shortcuts-list { display:grid;margin:0 16px 4px 71px;border-top:1px solid var(--line); }
 .shortcuts-list>div { display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:43px;border-bottom:1px solid var(--line);font-size:var(--text-12); }
 .shortcuts-list>div:last-child { border:0; }

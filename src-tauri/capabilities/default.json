@@ -7,6 +7,11 @@
     "core:default",
     "core:window:allow-set-theme",
     "dialog:allow-open",
-    "store:default"
+    "store:default",
+    "song-recognition:allow-recognition-cache-get",
+    "song-recognition:allow-recognition-cache-put",
+    "song-recognition:allow-recognition-user-artists",
+    "song-recognition:allow-recognition-uploader-affinities",
+    "song-recognition:allow-music-lexicon-recognize"
   ]
 }

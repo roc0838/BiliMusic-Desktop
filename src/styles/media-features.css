@@ -154,10 +154,8 @@
 .mobile-playback-settings .lyrics-song-actions-grid > button:active { background:var(--panel-raised); }
 .action-menu-panel .lyrics-song-actions > button:disabled { opacity:.4;cursor:default; }
 .resume-setting-value { justify-self:end;padding:5px 9px;border-radius:7px;background:color-mix(in srgb,var(--cyan) 10%,transparent);color:var(--cyan);font-size:var(--text-11);font-weight:600;white-space:nowrap; }
-.resume-setting-slider { grid-column:2 / -1;min-width:0; }
-.resume-setting-slider > input[type=range] { display:block;width:100%;height:24px;margin:0; }
+.resume-setting-slider { grid-column:1 / -1;min-width:0; }
 .resume-setting-endpoints { display:flex;justify-content:space-between;margin-top:2px;color:var(--muted);font-size:var(--text-10); }
-@media(max-width:620px){.resume-setting-slider{grid-column:1 / -1}.resume-setting-value{font-size:var(--text-10);padding:5px 7px}}
-.resume-setting-expanded { display:grid;grid-template-columns:1fr auto;align-items:center;gap:12px; }
+@media(max-width:620px){.resume-setting-value{font-size:var(--text-10);padding:5px 7px}}
+.resume-setting-expanded { display:grid;grid-template-columns:1fr auto;align-items:center;grid-gap:4px 12px; }
 .resume-setting-expanded>label { color:var(--muted);font-size:var(--text-12); }
-.resume-setting-expanded .resume-setting-slider { grid-column:1 / -1; }

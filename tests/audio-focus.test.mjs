@@ -77,7 +77,7 @@ test('both Settings layouts render the default-off switch only on Android and Ha
   try {
     for (const path of ['src/features/settings/SettingsView.tsx', 'src/large-screen/Settings.tsx']) {
       const source = await readFile(path, 'utf8')
-      const gate = source.match(/<LoudnessSettings \/>\s*({[^\n]*<AudioFocusSettings \/>[^\n]*})/)?.[1]
+      const gate = source.match(/<LoudnessSettings(?: large)? \/>\s*({[^\n]*<AudioFocusSettings \/>[^\n]*})/)?.[1]
       assert.ok(gate, path)
       for (const [marker, ua, shell, visible] of [
         ['', 'Android', true, true],
