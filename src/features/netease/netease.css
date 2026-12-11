@@ -1,0 +1,158 @@
+.netease-view { padding: 4px 0 24px; }
+.netease-view[hidden] { display: none; }
+
+.netease-entry-card {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 20px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.netease-entry-card:hover { border-color: var(--cyan); }
+.netease-entry-icon {
+  display: grid; place-items: center; width: 44px; height: 44px;
+  border-radius: 10px; color: var(--cyan);
+  background: color-mix(in srgb, var(--cyan) 14%, transparent);
+}
+.netease-entry-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.netease-entry-copy strong { font-size: var(--text-15); }
+.netease-entry-copy small { color: var(--muted); font-size: var(--text-12); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.netease-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+.netease-heading { display: flex; align-items: center; gap: 10px; color: var(--cyan); }
+.netease-heading h1 { margin: 0; color: var(--ink); font-size: var(--text-22); }
+.netease-close {
+  display: grid; place-items: center; width: 40px; height: 40px;
+  border: 0; border-radius: 9px; background: transparent; color: var(--muted); cursor: pointer;
+}
+.netease-close:hover { background: var(--line); color: var(--ink); }
+
+.netease-account-picker {
+  display: flex; align-items: center; gap: 10px; margin-bottom: 12px;
+  font-size: var(--text-14); color: var(--muted);
+}
+.netease-account-picker select {
+  flex: 1; max-width: 320px; padding: 8px 10px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--surface); color: var(--ink); font-size: var(--text-14);
+}
+
+.netease-tabs {
+  display: flex; gap: 8px; margin-bottom: 16px; padding-bottom: 2px;
+  border-bottom: 1px solid var(--line);
+}
+.netease-tabs button {
+  display: inline-flex; align-items: center; gap: 6px; padding: 9px 14px;
+  border: 0; border-bottom: 2px solid transparent; background: transparent;
+  color: var(--muted); font-size: var(--text-14); cursor: pointer;
+}
+.netease-tabs button:hover { color: var(--ink); }
+.netease-tabs button.active { color: var(--cyan); border-bottom-color: var(--cyan); font-weight: 600; }
+
+.netease-capacity {
+  margin-bottom: 16px; padding: 14px 16px; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--surface);
+}
+.netease-capacity-head {
+  display: flex; justify-content: space-between; font-size: var(--text-13); color: var(--muted); margin-bottom: 8px;
+}
+.netease-capacity-track { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.netease-capacity-fill { height: 100%; border-radius: 3px; background: var(--cyan); transition: width 0.3s ease; }
+
+.netease-playlists { display: flex; flex-direction: column; gap: 18px; }
+.netease-playlist-group h2 {
+  margin: 0 0 10px; font-size: var(--text-16); color: var(--ink);
+}
+.netease-playlist-group h2 small { color: var(--muted); font-weight: 400; margin-left: 4px; }
+.netease-playlist-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px;
+}
+.netease-playlist {
+  display: grid; grid-template-columns: 56px minmax(0, 1fr); align-items: center; gap: 12px;
+  padding: 8px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--surface); text-align: left; cursor: pointer; color: var(--ink);
+}
+.netease-playlist:hover { border-color: var(--cyan); }
+.netease-playlist-cover { width: 56px; height: 56px; border-radius: 6px; overflow: hidden; }
+.netease-playlist-copy { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.netease-playlist-copy strong { font-size: var(--text-14); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.netease-playlist-copy small { color: var(--muted); font-size: var(--text-12); }
+
+.netease-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin: 6px 0 12px; flex-wrap: wrap;
+}
+.netease-count { font-size: var(--text-14); color: var(--muted); }
+.netease-toolbar-actions { display: flex; gap: 8px; }
+.netease-toolbar-actions button,
+.netease-hint-actions button {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
+  color: var(--ink); font-size: var(--text-13); cursor: pointer;
+}
+.netease-toolbar-actions button:hover:not(:disabled),
+.netease-hint-actions button:hover { border-color: var(--cyan); }
+.netease-toolbar-actions button:disabled { opacity: 0.5; cursor: default; }
+.netease-primary { border-color: var(--cyan) !important; color: var(--cyan) !important; }
+
+.netease-notice, .netease-error {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 12px;
+  padding: 9px 12px; border-radius: 8px; font-size: var(--text-13);
+}
+.netease-notice { background: color-mix(in srgb, var(--cyan) 12%, transparent); color: var(--cyan); }
+.netease-error { background: color-mix(in srgb, var(--coral, #ff6b6b) 12%, transparent); color: var(--coral, #e05252); }
+.netease-loading { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: var(--text-14); padding: 20px 0; }
+.spin { animation: netease-spin 1s linear infinite; }
+@keyframes netease-spin { to { transform: rotate(360deg); } }
+
+.netease-empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; padding: 48px 20px; color: var(--muted); text-align: center;
+}
+.netease-empty h2 { margin: 0; color: var(--ink); font-size: var(--text-18); }
+.netease-empty p { margin: 0; max-width: 340px; line-height: 1.6; font-size: var(--text-14); }
+.netease-login-hint { border: 1px dashed var(--line); border-radius: 14px; color: var(--cyan); }
+.netease-hint-actions { display: flex; gap: 10px; margin-top: 8px; }
+
+.netease-songs { display: flex; flex-direction: column; }
+.netease-song {
+  display: grid; grid-template-columns: 44px minmax(0, 1fr) auto auto; align-items: center; gap: 12px;
+  padding: 9px 8px; border-radius: 9px;
+}
+.netease-song:hover { background: var(--line); }
+.netease-song-art { width: 44px; height: 44px; border-radius: 6px; overflow: hidden; display: block; }
+.netease-song-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.netease-song-main strong { font-size: var(--text-14); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.netease-song-main span { font-size: var(--text-12); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.netease-song-meta {
+  display: flex; flex-direction: column; align-items: flex-end; gap: 4px;
+  font-size: var(--text-12); color: var(--muted); min-width: 62px;
+}
+.netease-song-meta em { display: inline-flex; align-items: center; gap: 3px; font-style: normal; color: var(--cyan); }
+.netease-song-meta em.unmatched { color: var(--muted); }
+.netease-song-actions { display: flex; gap: 4px; }
+.netease-song-actions button {
+  display: grid; place-items: center; width: 32px; height: 32px;
+  border: 0; border-radius: 7px; background: transparent; color: var(--muted); cursor: pointer;
+}
+.netease-song-actions button:hover:not(:disabled) { background: var(--surface); color: var(--cyan); }
+.netease-song-actions button:disabled { opacity: 0.4; cursor: default; }
+
+@media (max-width: 640px) {
+  .netease-tabs button { flex: 1; justify-content: center; padding: 9px 4px; }
+  .netease-song { grid-template-columns: 40px minmax(0, 1fr) auto; gap: 8px; }
+  .netease-song-meta { display: none; }
+  .netease-playlist-grid { grid-template-columns: 1fr; }
+}

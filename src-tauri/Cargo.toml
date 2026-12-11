@@ -1,6 +1,6 @@
 [package]
 name = "bilimusic-desktop"
-version = "0.5.3"
+version = "0.5.5"
 description = "A clean-room desktop music client"
 authors = ["BiliMusic Contributors"]
 edition = "2024"
@@ -34,6 +34,7 @@ thiserror = "2"
 rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "cookies", "stream", "gzip", "brotli", "deflate"] }
 flate2 = "1"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs", "io-util"] }
 tokio-util = { version = "0.7", features = ["io"] }
 url = "2"

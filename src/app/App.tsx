@@ -46,7 +46,7 @@ import {useCallback, useEffect, useLayoutEffect, useRef, useState, type Keyboard
 import {useVisibilityRules} from '../services/contentVisibility'
 import {currentDisplayVersion} from '../shared/version'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
-import {UserRound, X, ArrowLeft, ArrowDownUp, Check, ChevronDown, ChevronRight, Heart, Home, Library, ListFilter, ListMusic, ListPlus, LoaderCircle, Trash2, Pause, Play, Plus, Search, SkipBack, SkipForward, Sparkles, Waves, Sun, Moon} from '../shared/icons'
+import {UserRound, X, ArrowLeft, ArrowDownUp, Check, ChevronDown, ChevronRight, Cloud, Heart, Home, Library, ListFilter, ListMusic, ListPlus, LoaderCircle, Trash2, Pause, Play, Plus, Search, SkipBack, SkipForward, Sparkles, Waves, Sun, Moon} from '../shared/icons'
 import {startPlaybackOnLaunch, usePlayerStore} from '../features/player/playerStore'
 import {installWindowShortcuts} from './windowShortcuts'
 import {connectMediaSession} from '../features/player/mediaSession'
@@ -54,6 +54,7 @@ import {SearchView} from '../features/search/SearchView'
 import {ExtensionsSettings} from '../features/settings/ExtensionsSettings'
 import {SimpleSearchLanding} from '../features/search/SimpleSearchLanding'
 import {ExploreLanding} from '../features/search/ExploreLanding'
+import {NeteaseView} from '../features/netease/NeteaseView'
 import {ExtensionCommands, ExtensionTools, useHasExploreSlots} from '../features/plugins/Contributions'
 import {PluginPermissionDialog} from '../features/plugins/PluginPermissionDialog'
 import {EmbeddedExtensionPage} from '../features/plugins/EmbeddedExtensionPage'
@@ -170,6 +171,7 @@ export function App() {
     setBaseNav(nav)
   }, [])
   const [lyricsOpen, setLyricsOpen] = useState(false)
+  const [neteaseOpen, setNeteaseOpen] = useState(false)
   const [searchFocused, setSearchFocused] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   const [rematchPlaylist, setRematchPlaylist] = useState<Playlist>()
@@ -568,6 +570,7 @@ export function App() {
   const openSearch = (value?: string, keepInputFocus = false) => {
     resetCollection()
     setActiveNav('探索')
+    setNeteaseOpen(false)
     setLyricsOpen(false)
     if (value !== undefined) {
       if (!value.trim()) searchReturn.current = undefined
@@ -735,6 +738,11 @@ export function App() {
         setSearchFocused(false)
         return
       }
+      if (neteaseOpen) {
+        event.preventDefault()
+        setNeteaseOpen(false)
+        return
+      }
       if (selectedCollection && !embeddedActive) {
         event.preventDefault()
         closeCollection()
@@ -779,7 +787,7 @@ export function App() {
     }
     window.addEventListener('bilimusic-back', back)
     return () => window.removeEventListener('bilimusic-back', back)
-  }, [lyricsOpen, importOpen, searchFocused, libraryDetail, selectedCollection, submittedQuery, activeNav, settingsActive, extensionsActive, pluginId, miniMode, embeddedActive])
+  }, [lyricsOpen, importOpen, searchFocused, neteaseOpen, libraryDetail, selectedCollection, submittedQuery, activeNav, settingsActive, extensionsActive, pluginId, miniMode, embeddedActive])
 
   const browseInert = lyricsPresent
   const wideTabletDock = tabletPlayer && !compactPlayer
@@ -960,6 +968,7 @@ export function App() {
                       return
                     }
                     setActiveNav(label)
+                    setNeteaseOpen(false)
                     if (label === '我的' && syncAttention) {
                       revealSync()
                     }
@@ -1156,8 +1165,19 @@ export function App() {
             {embeddedActive && embeddedView && <EmbeddedExtensionPage key={embeddedView.view} view={embeddedView} sidePanel={!isMobile && queuePresent ? queuePanel : undefined} blocked={miniMode || lyricsPresent || (isMobile && queuePresent)} />}
             <div className="stage-scroll" ref={searchScroll} hidden={!searchActive}>
               <ListActivity.Provider value={searchActive}>
-                {!hasExploreSlots ? !submittedQuery && <SimpleSearchLanding onSearch={runSearch} /> : <ExploreLanding active={exploreLandingActive} history={searchHistory} onClearHistory={clearHistory} clearingHistory={clearingHistory} onSearch={runSearch} />}
-                {submittedQuery && <SearchView key={submittedQuery} query={submittedQuery} active={searchActive} onCollectionOpen={openCollection} />}
+                {!neteaseOpen && !submittedQuery && (
+                  <button className="netease-entry-card" onClick={() => setNeteaseOpen(true)}>
+                    <span className="netease-entry-icon"><Cloud size={22} /></span>
+                    <span className="netease-entry-copy">
+                      <strong>网易云音乐</strong>
+                      <small>音乐云盘 · 我的歌单 · 每日推荐</small>
+                    </span>
+                    <ChevronRight size={18} />
+                  </button>
+                )}
+                {!neteaseOpen && (!hasExploreSlots ? !submittedQuery && <SimpleSearchLanding onSearch={runSearch} /> : <ExploreLanding active={exploreLandingActive} history={searchHistory} onClearHistory={clearHistory} clearingHistory={clearingHistory} onSearch={runSearch} />)}
+                {!neteaseOpen && submittedQuery && <SearchView key={submittedQuery} query={submittedQuery} active={searchActive} onCollectionOpen={openCollection} />}
+                <NeteaseView active={searchActive && neteaseOpen} onClose={() => setNeteaseOpen(false)} />
               </ListActivity.Provider>
             </div>
             <div className="stage-scroll" ref={contentScroll} hidden={!detailActive}>
