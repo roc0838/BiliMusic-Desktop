@@ -45,7 +45,23 @@ jobs:
           cache-on-failure: true
       - run: xcodebuild -version
       - run: brew install xcodegen
-      - run: npm ci
+      - name: Install npm dependencies (with retry)
+        run: |
+          npm config set fetch-retries 5
+          npm config set fetch-retry-mintimeout 20000
+          npm config set fetch-retry-maxtimeout 180000
+          npm config set fetch-timeout 900000
+          npm config set maxsockets 5
+          for i in 1 2 3 4; do
+            if npm ci --no-audit --no-fund; then
+              echo "npm ci succeeded on attempt $i"
+              exit 0
+            fi
+            echo "::warning::npm ci attempt $i failed (likely transient network), retrying..."
+            sleep 20
+          done
+          echo "::error::npm ci failed after 4 attempts"
+          exit 1
       - run: npm test
       - run: npm run ios:init
       - name: Build real-device archive without signing credentials
