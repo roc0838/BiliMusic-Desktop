@@ -39,7 +39,7 @@ const cachedPlaylists = (entry: CachedList): NeteasePlaylist[] => entry.items as
 
 /** 记住用户上次所在的分区，避免 App 重载/组件重建后跳回默认云盘。 */
 type UiState = {tab: Tab; openPlaylistId: string; playlistName: string}
-const UI_KEY = 'bilimusic.netease.ui'
+const UI_KEY = 'ncm.view.ui'
 function readUiState(): UiState {
   try {
     const raw = localStorage.getItem(UI_KEY)
