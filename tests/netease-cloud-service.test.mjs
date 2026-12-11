@@ -100,17 +100,33 @@ test('each request emits started/succeeded diagnostics with cloud source and rou
   assert.equal(cloud[0].area, 'playback')
   assert.equal(cloud[0].step, 'exchange')
   assert.equal(cloud[0].outcome, 'started')
-  assert.equal(cloud[0].code, 'netease.cloud-songs')
+  // 路由编号落 http（Rust safe_code 会清空任意字符串 code），结果语义落白名单 code。
+  assert.equal(cloud[0].http, 210)
+  assert.equal(cloud[0].code, 'data')
   assert.equal(cloud[1].outcome, 'succeeded')
+  assert.equal(cloud[1].http, 210)
   assert.ok(cloud[1].elapsedMs >= 0)
 })
 
-test('a failed request emits a failed diagnostic carrying the real backend error', async () => {
+test('a failed request emits a failed diagnostic with provider_error code within the allowlist', async () => {
   const {api, diagnostics} = fixture([new Error('响应体过大')])
   await assert.rejects(() => api.fetchCloud({id: 'src-1', credential: 'token', label: '', nickname: ''}), /响应体过大/)
   await flush()
   const failed = diagnostics.find(item => item.outcome === 'failed')
   assert.ok(failed)
-  assert.equal(failed.code, 'netease.cloud-songs')
-  assert.equal(failed.initialCode, '响应体过大')
+  assert.equal(failed.code, 'provider_error') // 白名单内，能真正落盘
+  assert.equal(failed.http, 210) // 路由编号仍可区分
+  assert.ok(failed.elapsedMs >= 0)
+})
+
+test('reportNoSource emits an allowlisted failed diagnostic at source step', async () => {
+  const {api, diagnostics} = fixture([])
+  api.reportNoSource()
+  await flush()
+  const event = diagnostics.find(item => item.http === 216)
+  assert.ok(event)
+  assert.equal(event.outcome, 'failed')
+  assert.equal(event.step, 'source')
+  assert.equal(event.code, 'source_unavailable') // 白名单内
+  assert.equal(event.source, 'cloud')
 })

@@ -96,25 +96,74 @@ export function errorMessage(cause: unknown, fallback: string): string {
 }
 
 /**
- * 写入一条网易云诊断记录。
- * 宿主 Rust 仅允许 area=playback/video 落盘（sync/startup 等会被判为无效），
- * 故复用 playback + source=cloud 标识网易云数据，路由与失败原因放自由文本字段，
- * 不新增 Rust 枚举。profile 校验需要携带当前 account_session。
+ * 路由 → 诊断编码。宿主 Rust 的 sanitized() 对字段有严格白名单：
+ *  - code 仅接受 safe_code() 列出的固定枚举，任意字符串（如路由名）会被清空；
+ *  - http 接受 100..=599 的整数，可稳定落盘，用它编码具体路由；
+ *  - pluginId 仅在 plugin 类 step 保留，普通 step 会被强制清空；
+ *  - initialCode 同样要过 safe_code()，真实错误文本无法落盘，只在前端日志可见。
+ * 因此用 http=路由编号 + code=结果语义（白名单值）的组合，让日志能区分"哪条路由、成功/失败"。
  */
-function neteaseDiagnostic(operation: string, stepPhase: 'started' | 'succeeded' | 'failed', route: string, detail: Record<string, unknown> = {}) {
+const ROUTE_CODE: Record<string, number> = {
+  'netease.cloud-songs': 210,
+  'netease.account-profile': 211,
+  'netease.user-playlists': 212,
+  'netease.playlist-detail': 213,
+  'netease.song-detail': 214,
+  'netease.daily-songs': 215
+}
+
+/**
+ * 写入一条网易云诊断记录。
+ * area=playback + source=cloud 标识网易云数据（sync/startup 会被 Rust 判无效）。
+ * code 用白名单语义值；路由编号放 http；失败类别放 code，具体错误仅前端可见。
+ * profile 校验需要携带当前 account_session。
+ */
+function neteaseDiagnostic(
+  operation: string,
+  stepPhase: 'started' | 'succeeded' | 'failed',
+  route: string,
+  detail: {elapsedMs?: number} = {}
+) {
   if (!isTauri()) return
   void (async () => {
     const expectedAccountSession = await invoke<string>('account_session').catch(() => undefined)
-    const event = {
+    const code = stepPhase === 'failed' ? 'provider_error' : stepPhase === 'started' ? 'data' : undefined
+    const event: Record<string, unknown> = {
       operation,
       area: 'playback',
       step: 'exchange',
       outcome: stepPhase,
       source: 'cloud',
-      code: route,
-      ...detail
+      http: ROUTE_CODE[route] ?? 299,
+      ...(code ? {code} : {})
     }
+    if (detail.elapsedMs !== undefined) event.elapsedMs = detail.elapsedMs
     await invoke('diagnostics_record', {event, expectedAccountSession})
+  })().catch(() => undefined)
+}
+
+/**
+ * 记录一次"网易云歌曲无可用 B 站音源"的播放失败。
+ * 这是前端自动匹配无结果导致的预期分支，此前无任何埋点，日志无法判断是否发生。
+ * code 用白名单内的 source_unavailable，http=216 标识该事件类型，确保能真正落盘。
+ */
+export function reportNoSource() {
+  if (!isTauri()) return
+  const operation = randomUuid() ?? 'netease-local'
+  void (async () => {
+    const expectedAccountSession = await invoke<string>('account_session').catch(() => undefined)
+    await invoke('diagnostics_record', {
+      event: {
+        operation,
+        area: 'playback',
+        step: 'source',
+        outcome: 'failed',
+        source: 'cloud',
+        code: 'source_unavailable',
+        http: 216
+      },
+      expectedAccountSession
+    })
   })().catch(() => undefined)
 }
 
@@ -123,7 +172,7 @@ async function request(account: NeteaseAccount, route: string, params: Record<st
   if (!isTauri()) throw unavailable()
   const operation = randomUuid() ?? 'netease-local'
   const started = Date.now()
-  neteaseDiagnostic(operation, 'started', route, {pluginId: 'netease.cloud'})
+  neteaseDiagnostic(operation, 'started', route)
   try {
     const result = await invoke<{status: number; data: Loose}>('extension_service', {
       route,
@@ -133,13 +182,11 @@ async function request(account: NeteaseAccount, route: string, params: Record<st
       page: undefined,
       session: undefined
     })
-    neteaseDiagnostic(operation, 'succeeded', route, {elapsedMs: Date.now() - started, pluginId: 'netease.cloud'})
+    neteaseDiagnostic(operation, 'succeeded', route, {elapsedMs: Date.now() - started})
     return result?.data ?? {}
   } catch (cause) {
     neteaseDiagnostic(operation, 'failed', route, {
-      elapsedMs: Date.now() - started,
-      pluginId: 'netease.cloud',
-      initialCode: errorMessage(cause, '请求失败')
+      elapsedMs: Date.now() - started
     })
     throw cause
   }

@@ -19,6 +19,7 @@ import {
   fetchPlaylists,
   matchSong,
   neteaseAccounts,
+  reportNoSource,
   readBindings,
   trackFromBinding,
   type NeteaseAccount,
@@ -35,6 +36,29 @@ type CachedList = {items: NeteaseSong[] | NeteasePlaylist[]; size?: number; maxS
 const cacheKey = (accountId: string, scope: string) => `${accountId}:${scope}`
 const cachedSongs = (entry: CachedList): NeteaseSong[] => entry.items as NeteaseSong[]
 const cachedPlaylists = (entry: CachedList): NeteasePlaylist[] => entry.items as NeteasePlaylist[]
+
+/** 记住用户上次所在的分区，避免 App 重载/组件重建后跳回默认云盘。 */
+type UiState = {tab: Tab; openPlaylistId: string; playlistName: string}
+const UI_KEY = 'bilimusic.netease.ui'
+function readUiState(): UiState {
+  try {
+    const raw = localStorage.getItem(UI_KEY)
+    if (raw) {
+      const value = JSON.parse(raw) as Partial<UiState>
+      if (value.tab === 'cloud' || value.tab === 'library' || value.tab === 'daily') {
+        return {
+          tab: value.tab,
+          openPlaylistId: typeof value.openPlaylistId === 'string' ? value.openPlaylistId : '',
+          playlistName: typeof value.playlistName === 'string' ? value.playlistName : ''
+        }
+      }
+    }
+  } catch { /* 忽略损坏的本地数据 */ }
+  return {tab: 'cloud', openPlaylistId: '', playlistName: ''}
+}
+function writeUiState(state: UiState) {
+  try { localStorage.setItem(UI_KEY, JSON.stringify(state)) } catch { /* 隐私模式忽略 */ }
+}
 
 function formatUpdated(at: number): string {
   const date = new Date(at)
@@ -59,11 +83,17 @@ type Props = {
 }
 
 export function NeteaseView({active, onClose}: Props) {
+  const initialUi = useRef<UiState | null>(null)
+  if (!initialUi.current) initialUi.current = readUiState()
+  /** 若上次停留在某歌单详情，列表加载完成后据此恢复打开。 */
+  const restorePlaylistRef = useRef<string>(
+    initialUi.current.tab === 'library' ? initialUi.current.openPlaylistId : ''
+  )
   const [accounts, setAccounts] = useState<NeteaseAccount[]>([])
   const [accountId, setAccountId] = useState<string>('')
   const [loadingAccounts, setLoadingAccounts] = useState(true)
   const [loginOpen, setLoginOpen] = useState(false)
-  const [tab, setTab] = useState<Tab>('cloud')
+  const [tab, setTab] = useState<Tab>(initialUi.current.tab)
 
   const [songs, setSongs] = useState<NeteaseSong[]>([])
   const [loading, setLoading] = useState(false)
@@ -71,8 +101,8 @@ export function NeteaseView({active, onClose}: Props) {
   const [cloudInfo, setCloudInfo] = useState<{size: number; maxSize: number}>({size: 0, maxSize: 0})
   const [playlists, setPlaylists] = useState<NeteasePlaylist[]>([])
 
-  const [openPlaylistId, setOpenPlaylistId] = useState<string>('')
-  const [playlistName, setPlaylistName] = useState('')
+  const [openPlaylistId, setOpenPlaylistId] = useState<string>(initialUi.current.openPlaylistId)
+  const [playlistName, setPlaylistName] = useState(initialUi.current.playlistName)
   const [busySong, setBusySong] = useState<string>('')
   const [batchBusy, setBatchBusy] = useState(false)
   const [notice, setNotice] = useState('')
@@ -210,6 +240,11 @@ export function NeteaseView({active, onClose}: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [account?.id, tab])
 
+  /** 记住当前分区 / 歌单详情，供 App 重载后恢复。 */
+  useEffect(() => {
+    writeUiState({tab, openPlaylistId, playlistName})
+  }, [tab, openPlaylistId, playlistName])
+
   const openPlaylist = useCallback(async (playlist: NeteasePlaylist, force = false) => {
     if (!account) return
     const key = cacheKey(account.id, `playlist:${playlist.id}`)
@@ -239,6 +274,17 @@ export function NeteaseView({active, onClose}: Props) {
     }
   }, [account])
 
+  /** App 重载后恢复上次打开的歌单详情（歌单列表就绪后触发一次）。 */
+  useEffect(() => {
+    const targetId = restorePlaylistRef.current
+    if (!targetId || tab !== 'library' || playlists.length === 0 || !account) return
+    const target = playlists.find(item => item.id === targetId)
+    if (target) {
+      restorePlaylistRef.current = ''
+      void openPlaylist(target)
+    }
+  }, [tab, playlists, account, openPlaylist])
+
   /** 得到一首歌的可播放 Track：优先用绑定还原，其次自动匹配。 */
   const resolveTrack = useCallback(async (song: NeteaseSong, signal: AbortSignal) => {
     if (!account) return undefined
@@ -259,7 +305,8 @@ export function NeteaseView({active, onClose}: Props) {
       const track = await resolveTrack(song, signal)
       if (signal.aborted) return
       if (!track) {
-        setError('未找到可播放的 B 站音源，可稍后重试匹配')
+        reportNoSource()
+        setError('这首歌未匹配到可播放音源。可点「匹配未匹配歌曲」重试，或稍后再试；匹配成功后即可播放。')
         return
       }
       const binding = readBindings(account.id)[song.id]
