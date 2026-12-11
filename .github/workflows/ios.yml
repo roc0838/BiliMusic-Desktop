@@ -62,7 +62,7 @@ jobs:
           done
           echo "::error::npm ci failed after 4 attempts"
           exit 1
-      - run: npm test
+      - run: node scripts/ci-test-gate.mjs
       - run: npm run ios:init
       - name: Build real-device archive without signing credentials
         run: npm run ios:build
